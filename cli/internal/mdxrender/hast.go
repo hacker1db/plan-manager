@@ -20,6 +20,8 @@ type hNode struct {
 	attrs    []hAttr
 	children []*hNode
 	record   *blockRecord // placeholder for a block
+	task     bool         // a task checkbox; taskAt is its source offset
+	taskAt   int
 }
 
 func txt(s string) *hNode { return &hNode{isText: true, text: s} }
@@ -95,6 +97,7 @@ type toHast struct {
 	footnotes      map[string]*mdNode
 	footnoteOrder  []string
 	footnoteCounts map[string]int
+	loose          map[*mdNode]bool // listLoose per list, computed once
 }
 
 func (s *toHast) placeholder(r *blockRecord, children []*hNode) *hNode {
@@ -327,7 +330,16 @@ func taskInput(checked bool) *hNode {
 
 func (s *toHast) listItem(n, parent *mdNode) *hNode {
 	results := s.all(n)
-	loose := listLoose(parent)
+	// Every item asks whether its list is loose; scanning all siblings
+	// each time was quadratic in the list's length.
+	loose, ok := s.loose[parent]
+	if !ok {
+		if s.loose == nil {
+			s.loose = map[*mdNode]bool{}
+		}
+		loose = listLoose(parent)
+		s.loose[parent] = loose
+	}
 	var a []hAttr
 	if n.checked >= 0 {
 		var paragraph *hNode
@@ -340,7 +352,9 @@ func (s *toHast) listItem(n, parent *mdNode) *hNode {
 		if len(paragraph.children) > 0 {
 			paragraph.children = append([]*hNode{txt(" ")}, paragraph.children...)
 		}
-		paragraph.children = append([]*hNode{taskInput(n.checked == 1)}, paragraph.children...)
+		input := taskInput(n.checked == 1)
+		input.task, input.taskAt = true, n.taskAt
+		paragraph.children = append([]*hNode{input}, paragraph.children...)
 		a = attrs("class", "task-list-item")
 	}
 	var children []*hNode
@@ -377,8 +391,11 @@ func (s *toHast) table(n *mdNode) *hNode {
 		var cells []*hNode
 		for c := 0; c < length; c++ {
 			var a []hAttr
+			// A class, not an inline style: the dashboard's Content
+			// Security Policy blocks inline styles. The stylesheet defines
+			// pm-align-left, -center and -right.
 			if c < len(n.align) && n.align[c] != "" {
-				a = attrs("style", "text-align:"+n.align[c])
+				a = attrs("class", "pm-align-"+n.align[c])
 			}
 			cell := el(tag, a)
 			if c < len(row.children) {

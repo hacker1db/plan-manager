@@ -100,6 +100,66 @@ type Server struct {
 
 	pandocOnce sync.Once
 	pandocOK   bool
+
+	mdx mdxCache
+}
+
+// MDX renders are cached by plan revision so a page load re-renders only a
+// changed plan, and a render that outlives mdxRenderTimeout is reported as
+// failed (the dashboard shows the source) instead of holding the request.
+// The render keeps running and fills the cache when it finishes.
+var (
+	renderMDX        = mdxrender.RenderHTML
+	mdxRenderTimeout = 5 * time.Second
+)
+
+const mdxCacheSize = 64
+
+const mdxRenderFailed = `<div class="pm-block-error" role="note"><strong>Plan block error</strong><span>MDX could not be rendered</span></div>`
+
+type mdxRender struct {
+	done chan struct{}
+	html string
+}
+
+type mdxCache struct {
+	renderFn func(string) string
+	timeout  time.Duration
+
+	mu      sync.Mutex
+	entries map[string]*mdxRender
+}
+
+func (c *mdxCache) render(revision, body string) (string, bool) {
+	c.mu.Lock()
+	e := c.entries[revision]
+	if e == nil {
+		if c.entries == nil || len(c.entries) >= mdxCacheSize {
+			c.entries = map[string]*mdxRender{}
+		}
+		e = &mdxRender{done: make(chan struct{})}
+		c.entries[revision] = e
+		go func() {
+			defer close(e.done)
+			// net/http recovers a handler's panics; this goroutine must
+			// recover its own or one bad plan would stop the server.
+			defer func() {
+				if recover() != nil {
+					e.html = mdxRenderFailed
+				}
+			}()
+			e.html = c.renderFn(body)
+		}()
+	}
+	c.mu.Unlock()
+	timer := time.NewTimer(c.timeout)
+	defer timer.Stop()
+	select {
+	case <-e.done:
+		return e.html, true
+	case <-timer.C:
+		return "", false
+	}
 }
 
 type record struct {
@@ -135,6 +195,7 @@ func Start(opts Options) (*Server, error) {
 		clients: map[chan string]struct{}{}, stop: make(chan struct{}),
 		watchDebounce: or(opts.WatchDebounce, watchDebounce), stabilityDelay: or(opts.StabilityDelay, stabilityDelay),
 		reconcileInterval: or(opts.ReconcileInterval, reconcileInterval),
+		mdx:               mdxCache{renderFn: renderMDX, timeout: mdxRenderTimeout},
 	}
 	for _, d := range []string{s.home, s.archive} {
 		if err := ensureDirectory(d); err != nil {
@@ -316,7 +377,7 @@ func (s *Server) readStrict(p string) (*strictPlan, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("plan is not a regular file")
 	}
-	data, err := os.ReadFile(p)
+	data, err := plans.ReadFile(p)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +437,9 @@ func (s *Server) write(p *strictPlan, meta plans.Meta, body string) (*strictPlan
 		return nil, errors.New("path traversal rejected")
 	}
 	meta.Updated = plans.Now()
+	if err := plans.AssertWritable(meta); err != nil {
+		return nil, &writeRefused{err}
+	}
 	content, err := plans.Render(meta, body)
 	if err != nil {
 		return nil, err
@@ -405,7 +469,7 @@ func (s *Server) captureSnapshot() snapshot {
 	var recs []record
 	var lines []string
 	for _, f := range s.planFiles() {
-		data, err := os.ReadFile(f)
+		data, err := plans.ReadFile(f)
 		if err != nil {
 			continue
 		}
@@ -657,6 +721,28 @@ func lockConflict(err error) bool {
 	return errors.As(err, &e) && e.Code == exitcode.Conflict
 }
 
+// writeRefused is a write that plans.AssertWritable refused: a newer
+// tracking schema, too much unknown frontmatter, or a status that
+// contradicts the tracked stage. The dashboard reports it as a conflict.
+type writeRefused struct{ err error }
+
+func (e *writeRefused) Error() string { return e.err.Error() }
+func (e *writeRefused) Unwrap() error { return e.err }
+
+// writeFailure reports a failed dashboard write: 409 for a lock conflict or
+// a refused write, 500 otherwise.
+func writeFailure(w http.ResponseWriter, err error) {
+	var refused *writeRefused
+	switch {
+	case lockConflict(err):
+		writeError(w, 409, err.Error())
+	case errors.As(err, &refused):
+		writeError(w, 409, refused.Error())
+	default:
+		writeError(w, 500, "internal server error")
+	}
+}
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if !s.sameOrigin(w, r) {
 		return
@@ -895,7 +981,11 @@ func (s *Server) serveDetail(w http.ResponseWriter, id string, seq int) {
 	if p.Format == "mdx" {
 		// MDX renders in-process: parsed, never evaluated, and no Pandoc.
 		format = "mdx"
-		html, renderState = mdxrender.RenderHTML(p.body), "rendered"
+		if out, ok := s.mdx.render(p.revision, p.body); ok {
+			html, renderState = out, "rendered"
+		} else {
+			renderState = "failed"
+		}
 	} else if s.pandocAvailable() {
 		if out, err := RenderMarkdown(plans.StripComments(p.body)); err == nil {
 			html, renderState = out, "rendered"
@@ -931,12 +1021,8 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request, id string) {
 		meta.Status = body.Status
 		return s.write(p, meta, p.body)
 	})
-	if lockConflict(err) {
-		writeError(w, 409, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, 500, "internal server error")
+		writeFailure(w, err)
 		return
 	}
 	if updated == nil {
@@ -984,12 +1070,8 @@ func (s *Server) saveBody(w http.ResponseWriter, r *http.Request, id string) {
 		np, err := s.write(p, p.Meta, next)
 		return result{state: "updated", plan: np}, err
 	})
-	if lockConflict(err) {
-		writeError(w, 409, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, 500, "internal server error")
+		writeFailure(w, err)
 		return
 	}
 	switch res.state {
@@ -1040,18 +1122,19 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request, id, indexTex
 			return result{state: "stale"}, nil
 		}
 		next, ok := plans.UpdateTaskMarker(p.body, index, *body.Checked)
+		if p.Format == "mdx" {
+			// The dashboard numbers rendered checkboxes, and MDX props can
+			// hold `- [ ]` text that renders as none.
+			next, ok = mdxrender.SetTask(p.body, index, *body.Checked)
+		}
 		if !ok {
 			return result{state: "invalid-index"}, nil
 		}
 		np, err := s.write(p, p.Meta, next)
 		return result{state: "updated", plan: np}, err
 	})
-	if lockConflict(err) {
-		writeError(w, 409, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, 500, "internal server error")
+		writeFailure(w, err)
 		return
 	}
 	switch res.state {
@@ -1081,11 +1164,17 @@ func (s *Server) archivePlan(w http.ResponseWriter, id string) {
 		if p.isArchived {
 			return "archived", nil
 		}
-		dest := filepath.Join(s.archive, filepath.Base(p.filePath))
-		if _, err := os.Lstat(dest); err == nil {
-			return "collision", nil
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+		base := filepath.Base(p.filePath)
+		dest := filepath.Join(s.archive, base)
+		// A slug is one plan across formats, as the CLI's archive and
+		// slug checks treat it: x.md must not join an archived x.mdx.
+		slug := strings.TrimSuffix(base, filepath.Ext(base))
+		for _, format := range plans.Formats {
+			if _, err := os.Lstat(filepath.Join(s.archive, slug+plans.ExtensionFor(format))); err == nil {
+				return "collision", nil
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
 		}
 		meta := p.Meta
 		meta.Status = plans.StatusArchived
@@ -1094,12 +1183,8 @@ func (s *Server) archivePlan(w http.ResponseWriter, id string) {
 		}
 		return "archived", os.Rename(p.filePath, dest)
 	})
-	if lockConflict(err) {
-		writeError(w, 409, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, 500, "internal server error")
+		writeFailure(w, err)
 		return
 	}
 	switch state {
