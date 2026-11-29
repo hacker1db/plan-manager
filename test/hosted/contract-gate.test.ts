@@ -1,8 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-// @ts-expect-error plain ESM build script without type declarations
 import { loadContract } from "../../scripts/env-contract.mjs"
-// @ts-expect-error plain ESM build script without type declarations
 import { ownerApproval, requirementChanges, runGate, STATUS_CONTEXT } from "../../scripts/ci/contract-gate.mjs"
 
 const base = loadContract()
@@ -20,7 +18,7 @@ const status = (login: string, state: string, created: string, context = STATUS_
 async function gate(head: unknown, statuses: unknown[], baseContract: unknown = base) {
   const calls: string[] = []
   const lines: string[] = []
-  const code = await runGate({ base: baseContract, head, owner: OWNER, headSha: SHA, listStatuses: async (sha: string) => { calls.push(sha); return statuses }, log: (line: string) => lines.push(line) })
+  const code = await runGate({ base: baseContract, head, owner: OWNER, headSha: SHA, listStatuses: async (sha: string) => { calls.push(sha); return statuses }, log: (line: string) => { lines.push(line); return true } })
   return { code, calls, output: lines.join("\n") }
 }
 
