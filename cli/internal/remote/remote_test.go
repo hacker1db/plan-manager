@@ -131,6 +131,52 @@ func TestDeviceLoginStoresVersionedCredentialWithoutPrintingDeviceCode(t *testin
 	}
 }
 
+// WorkOS sends verification_uri_complete with a user_code query (RFC 8628
+// 3.3.1); it must be accepted on the issuer origin and refused anywhere else.
+func TestDeviceLoginVerificationURIComplete(t *testing.T) {
+	previousWait := pollWait
+	pollWait = func(time.Duration) {}
+	t.Cleanup(func() { pollWait = previousWait })
+	for name, host := range map[string]func(string) string{
+		"issuer":     func(h string) string { return h },
+		"other host": func(string) string { return "evil.example" },
+		"other port": func(h string) string { return strings.Split(h, ":")[0] + ":1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			withKeychain(t)
+			fakeWorkOS(t, func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD-EFGH", "verification_uri": "https://" + r.Host + "/device", "verification_uri_complete": "https://" + host(r.Host) + "/device?user_code=ABCD-EFGH", "expires_in": 600})
+			}, func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"access_token": "a", "refresh_token": "r", "token_type": "Bearer", "expires_in": 3600})
+			})
+			site, err := GetSite()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			err = Login(site, &output)
+			if name == "issuer" {
+				if err != nil || !strings.Contains(output.String(), "/device?user_code=ABCD-EFGH") {
+					t.Fatalf("err=%v output=%s", err, output.String())
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "cross-origin") || strings.Contains(output.String(), "Open:") {
+				t.Fatalf("expected cross-origin rejection, err=%v output=%s", err, output.String())
+			}
+		})
+	}
+}
+
+func TestVerificationURIRejectsUnsafeForms(t *testing.T) {
+	for _, value := range []string{
+		"http://a.example/device", "https://u:p@a.example/device", "https://a.example/device#x", "/device", "https:a.example/device", "https://:443/device",
+		"https://a.example/device?c=A B", "https://a.example/device?c=A'", "https://a.example/device?c=<x>", "https://a.example/device?c=%ZZ", "https://a.example/device?c=\u202eX",
+	} {
+		if _, err := verificationURI(value); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+}
+
 func TestDeviceDenialStoresNothing(t *testing.T) {
 	keychain := withKeychain(t)
 	fakeWorkOS(t, func(w http.ResponseWriter, r *http.Request) {

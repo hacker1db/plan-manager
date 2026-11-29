@@ -288,6 +288,22 @@ func httpsEndpoint(value, label string) (string, error) {
 	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
+// safeQuery is the RFC 3986 query grammar minus the single quote: the
+// verification URI is printed and passed to open/xdg-open, so whitespace,
+// quotes, control or non-ASCII bytes and malformed %XX escapes are refused.
+var safeQuery = regexp.MustCompile(`^(?:[A-Za-z0-9\-._~!$&()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$`)
+
+// verificationURI validates the page the user opens to approve a device login.
+// Unlike API endpoints it may carry a query (RFC 8628 3.3.1
+// verification_uri_complete); Login separately pins its origin to the issuer.
+func verificationURI(value string) (*url.URL, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || !safeQuery.MatchString(u.RawQuery) {
+		return nil, errors.New("Verification URI must be an HTTPS URL")
+	}
+	return u, nil
+}
+
 // TokenFromKeychain returns a usable bearer token, refreshing an expired
 // OAuth access token when needed.
 // The credential must be bound to exactly site's origin; nothing is refreshed
@@ -527,11 +543,11 @@ func Login(site Site, out io.Writer) error {
 	if verification == "" {
 		verification = authorization.VerificationURI
 	}
-	verification, err = httpsEndpoint(verification, "Verification URI")
+	verificationURL, err := verificationURI(verification)
 	if err != nil {
 		return err
 	}
-	verificationURL, _ := url.Parse(verification)
+	verification = verificationURL.String()
 	issuerURL, _ := url.Parse(cfg.IssuerURL)
 	if verificationURL.Scheme+"://"+verificationURL.Host != issuerURL.Scheme+"://"+issuerURL.Host {
 		return errors.New("WorkOS returned a cross-origin verification URI")
