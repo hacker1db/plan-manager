@@ -288,49 +288,20 @@ func httpsEndpoint(value, label string) (string, error) {
 	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
+// safeQuery is the RFC 3986 query grammar minus the single quote: the
+// verification URI is printed and passed to open/xdg-open, so whitespace,
+// quotes, control or non-ASCII bytes and malformed %XX escapes are refused.
+var safeQuery = regexp.MustCompile(`^(?:[A-Za-z0-9\-._~!$&()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$`)
+
 // verificationURI validates the page the user opens to approve a device login.
-// Unlike API endpoints it may carry a query: WorkOS returns
-// verification_uri_complete as https://<authkit>/device?user_code=..., and
-// RFC 8628 section 3.3.1 defines that form. Credentials, fragments and
-// non-HTTPS schemes are still rejected; Login separately pins the origin to
-// the issuer.
-//
-// Go's url.Parse keeps RawQuery verbatim, so the query is checked byte by byte
-// against RFC 3986 query characters: no whitespace, quotes, brackets,
-// backslashes, control or non-ASCII bytes, and only well-formed %XX escapes.
-// The URL is printed to the terminal and passed to open/xdg-open, so anything
-// else could break click-to-open or spoof terminal output.
+// Unlike API endpoints it may carry a query (RFC 8628 3.3.1
+// verification_uri_complete); Login separately pins its origin to the issuer.
 func verificationURI(value string) (*url.URL, error) {
 	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" || !validQuery(u.RawQuery) {
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || !safeQuery.MatchString(u.RawQuery) {
 		return nil, errors.New("Verification URI must be an HTTPS URL")
 	}
 	return u, nil
-}
-
-func validQuery(query string) bool {
-	for i := 0; i < len(query); i++ {
-		c := query[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case strings.IndexByte("-._~!$&'()*+,;=:@/?", c) >= 0:
-			if c == '\'' {
-				return false
-			}
-		case c == '%':
-			if i+2 >= len(query) || !isHex(query[i+1]) || !isHex(query[i+2]) {
-				return false
-			}
-			i += 2
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func isHex(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // TokenFromKeychain returns a usable bearer token, refreshing an expired
