@@ -5,6 +5,7 @@ import { after } from "node:test"
 import { PlanMarkdown, markdownBody, mermaidSource, renderPlanHtml } from "../../src/lib/server/plan-markdown"
 import { diagramImage } from "../../src/lib/hosted/mermaid"
 import { libraryBody, planBody } from "../../src/lib/hosted/generated-dashboard"
+import { planCards } from "../../src/lib/hosted/cards"
 import { hostedShell } from "../../src/lib/hosted/shell"
 import { requestStatusChange } from "../../src/lib/hosted/status"
 import { access, readFile, stat } from "node:fs/promises"
@@ -98,7 +99,7 @@ test("hosted shells and browser assets are generated from the canonical local da
   assert.match(libraryScript, /status\.className = 'status-select'/)
   assert.match(libraryScript, /for \(const value of \['active', 'completed', 'archived'\]\)/)
   assert.match(libraryScript, /if \(!hosted\) \{\s+actions\.append\(/)
-  assert.match(libraryScript, /setInterval\(\(\) => loadPlans\(\)/)
+  assert.match(libraryScript, /setInterval\(refreshPlans, 15000\)/)
   assert.match(detailScript, /if \(hosted\) \{[\s\S]*?setInterval\(reconcileHostedRevision, 15000\)/)
   assert.equal(await readFile(resolve(root, "src", "app.css"), "utf8"), await readFile(resolve(dashboard, "style.css"), "utf8"))
   assert.deepEqual(await readFile(resolve(root, "static", "dashboard-icon.png")), await readFile(resolve(dashboard, "icon.png")))
@@ -148,8 +149,9 @@ test("hosted library and plan pages embed the canonical shell with the hosted ma
   const detail = await renderSvelte(component, { view: { kind: "plan", plan, markdown: "# Plan", html: "" } })
   assert.match(detail, /<div id="detail" data-revision="&quot;&gt;&lt;script&gt;x&lt;\/script&gt;">/)
   assert.doesNotMatch(detail, /<script>x/)
+  for (const page of [library, detail]) assert.match(page, /Private · Owner access/)
   assert.match(library, /<form method="post" action="\/sign-out">/)
-  assert.equal(hostedShell(planBody, "rev").replace(' data-revision="rev"', "").replace(/<form method="post" action="\/sign-out">[\s\S]*?<\/form>/, ""), planBody.replaceAll('data-dashboard-environment="local"', 'data-dashboard-environment="hosted"'))
+  assert.equal(hostedShell(planBody, "rev").replace(' data-revision="rev"', "").replace(/<form method="post" action="\/sign-out">[\s\S]*?<\/form>/, "").replace("Private · Owner access", "Local only · 127.0.0.1"), planBody.replaceAll('data-dashboard-environment="local"', 'data-dashboard-environment="hosted"'))
 })
 
 test("plan markup is rendered on the server and the client bundle never imports the React renderer", async () => {
@@ -160,10 +162,22 @@ test("plan markup is rendered on the server and the client bundle never imports 
   for (const line of imports) assert.doesNotMatch(line, /react|plan-markdown|[$#]lib\/server/)
 })
 
+test("plan cards carry only what the list draws, with counts and tags for every match", () => {
+  const plan = (id: string, status: "active" | "completed" | "archived", tags: string[]) => ({ id, title: id, status, tags, created: "c", updated: "u", revision: "r", objectKey: "private/key" })
+  const matches = [plan("a", "active", ["x"]), plan("b", "completed", ["y", "x"]), plan("c", "active", ["w"])]
+  const first = planCards(matches, "1")
+  assert.deepEqual(first, {
+    plans: [{ id: "a", title: "a", status: "active", tags: ["x"], updated: "u" }],
+    counts: { all: 3, active: 2, completed: 1, archived: 0 },
+    tags: ["w", "x", "y"],
+  })
+  for (const limit of [null, "0", "-1", "abc", "1.5", "99"]) assert.equal(planCards(matches, limit).plans.length, 3, String(limit))
+})
+
 test("dashboard assets stay within their size budgets", async () => {
   const root = resolve(fileURLToPath(new URL("../..", import.meta.url)))
   // Uncompressed bytes. Raise a budget only on purpose: every page view pays for it.
-  for (const [file, budget] of [["icon.png", 8_000]] as const) {
+  for (const [file, budget] of [["icon.png", 8_000], ["app.js", 14_000]] as const) {
     const { size } = await stat(resolve(root, "src/dashboard", file))
     assert.ok(size <= budget, `${file} is ${size} bytes; budget ${budget}`)
   }

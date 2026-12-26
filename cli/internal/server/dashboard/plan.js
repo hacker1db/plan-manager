@@ -1305,9 +1305,9 @@ async function loadPlan() {
 }
 
 async function reconcileHostedRevision() {
-  if (!state.plan) return
+  if (!state.plan || document.visibilityState !== 'visible') return
   try {
-    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}`)
+    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}?view=revision`)
     if (latest.revision !== state.plan.revision) window.location.reload()
   } catch {
     liveDot.classList.add('disconnected')
@@ -1318,7 +1318,7 @@ async function reconcileHostedRevision() {
 async function reconcileRevision() {
   if (!state.plan) return
   try {
-    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}`)
+    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}?view=revision`)
     if (latest.revision !== state.plan.revision) remoteChanged()
   } catch {
     if (!(state.editing && state.dirty)) window.location.reload()
@@ -1365,9 +1365,6 @@ async function start() {
       state.plan = { revision: detailElement.dataset.revision }
       detailElement.querySelector('[data-copy-source]')?.addEventListener('click', copyMarkdown)
       document.title = `${detailElement.querySelector('h1')?.textContent ?? 'Plan'} · Plan Library`
-      for (const footer of document.querySelectorAll('footer span:last-child')) {
-        footer.textContent = 'Private · Owner access'
-      }
       connectEvents()
       return
     }

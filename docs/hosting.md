@@ -12,6 +12,11 @@ Commit application source, migrations, tests, `pnpm-lock.yaml`, and `.env.exampl
 
 The canonical browser UI lives in `src/dashboard/`. Hosted library and detail pages package the same HTML shells and JavaScript used by the local server, and generate their stylesheet, scripts, and favicon from that directory before web development and builds. Hosted APIs adapt authenticated cloud data to the browser contract; local filesystem and editor actions remain local-only. Do not maintain a second hosted dashboard implementation or a separate app package.
 
+Page weight matters most on a phone:
+
+- The library first loads the 24 newest plans (`/api/plans?view=cards&limit=24`), with counts and tags for the whole library. A filter, a tag, or "Show all" loads the rest once.
+- Update checks send the last fingerprint (`known=`) or ask for the revision only (`/api/plans/<id>?view=revision`), and stop while the page is hidden.
+
 The stable SvelteKit 3 toolchain requires Node.js 22.17 or newer. Vercel runs the Node.js 22 runtime (`nodejs22.x` in `vite.config.ts`); keep local development compatible.
 
 ## Local development
