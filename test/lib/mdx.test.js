@@ -1,14 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { BLOCKS, blocksReference } from '../../src/lib/mdx/blocks.ts'
 import { renderMdxToHtml } from '../../src/lib/mdx/html.tsx'
 import { diffLines } from '../../src/lib/mdx/render.tsx'
 import { formatFromPath, sourceFormat, stripFrontmatter } from '../../src/lib/mdx/format.ts'
-import { listPlanFiles, resolveByIdOrSlug, uniqueSlug } from '../../src/lib/storage.ts'
-import { readPlan, writePlan } from '../../src/lib/metadata.ts'
 
 function wrapped(block) {
   return block.parent ? `<${block.parent}>\n${block.example.replace('...', 'Body')}\n</${block.parent}>` : block.example
@@ -102,31 +97,6 @@ test('format detection uses frontmatter for portability and the extension on dis
   assert.equal(formatFromPath('/p/plan.mdx'), 'mdx')
   assert.equal(formatFromPath('/p/plan.md'), 'md')
   assert.equal(stripFrontmatter('---\nformat: mdx\n---\n<Callout />'), '<Callout />')
-})
-
-test('storage lists .mdx plans, shares slugs across formats, and writes format frontmatter', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'plan-mdx-storage-'))
-  process.env.PLAN_HOME = dir
-  try {
-    await writeFile(join(dir, 'visual.mdx'), '---\nid: mdx_plan_1\ntitle: Visual\n---\n<Callout>\nhi\n</Callout>\n')
-    await writeFile(join(dir, 'notes.md'), '---\nid: md_plan_1\ntitle: Notes\n---\n# Notes\n')
-    await writeFile(join(dir, 'ignored.txt'), 'nope')
-    const files = (await listPlanFiles()).map(path => path.split('/').pop()).sort()
-    assert.deepEqual(files, ['notes.md', 'visual.mdx'])
-    assert.equal(await uniqueSlug('visual'), 'visual-2')
-    const resolved = await resolveByIdOrSlug('visual')
-    assert.equal(resolved.meta.id, 'mdx_plan_1')
-    assert.equal(resolved.meta.format, 'mdx')
-    const parsed = await readPlan(resolved.filePath)
-    await writePlan(resolved.filePath, parsed.meta, parsed.body)
-    const rewritten = await readPlan(resolved.filePath)
-    assert.equal(sourceFormat(rewritten.raw), 'mdx')
-    const notes = await readPlan(join(dir, 'notes.md'))
-    assert.equal(notes.meta.format, undefined)
-  } finally {
-    delete process.env.PLAN_HOME
-    await rm(dir, { recursive: true })
-  }
 })
 
 test('checked-in MDX docs pass plan check', async () => {

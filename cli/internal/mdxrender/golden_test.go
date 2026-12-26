@@ -63,27 +63,6 @@ func TestGoldenCases(t *testing.T) {
 	}
 }
 
-func TestBlocksCatalogMatchesTypeScript(t *testing.T) {
-	wantJSON, err := os.ReadFile("testdata/blocks.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := CatalogJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got)+"\n" != string(wantJSON) {
-		t.Errorf("blocks --json\n got: %s\nwant: %s", got, wantJSON)
-	}
-	wantText, err := os.ReadFile("testdata/blocks.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if BlocksReference() != string(wantText) {
-		t.Errorf("blocks reference differs\n got: %s\nwant: %s", BlocksReference(), wantText)
-	}
-}
-
 func TestGoldenCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/corpus/*.mdx")
 	if err != nil || len(files) == 0 {

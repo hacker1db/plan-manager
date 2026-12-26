@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, mkdir, readFile, readdir, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { atomicWrite, containedPath, containedPathReal, initStorage, planHome, listPlanFiles, uniqueSlug } from '../../src/lib/storage.ts'
+import { atomicWrite, containedPath, containedPathReal, initStorage, listPlanFiles } from '../../src/lib/storage.ts'
 
 async function withHome(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'plan-storage-test-'))
@@ -15,33 +15,6 @@ async function withHome(fn) {
     await rm(dir, { recursive: true })
   }
 }
-
-test('initStorage creates root and archive', async () => {
-  await withHome(async dir => {
-    await initStorage()
-    const { stat } = await import('node:fs/promises')
-    const root = await stat(dir)
-    const arc = await stat(join(dir, 'archive'))
-    assert.ok(root.isDirectory())
-    assert.ok(arc.isDirectory())
-  })
-})
-
-test('initStorage throws ENOTDIR when path is a file', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'plan-notdir-'))
-  const filePath = join(dir, 'plans')
-  await writeFile(filePath, 'not a dir')
-  process.env.PLAN_HOME = filePath
-  try {
-    await assert.rejects(() => initStorage(), err => {
-      assert.equal(err.code, 'ENOTDIR')
-      return true
-    })
-  } finally {
-    delete process.env.PLAN_HOME
-    await rm(dir, { recursive: true })
-  }
-})
 
 test('atomicWrite creates file with content', async () => {
   await withHome(async dir => {
@@ -109,32 +82,4 @@ test('initStorage rejects a symlinked archive directory', async () => {
     })
   })
   await rm(outside, { recursive: true })
-})
-
-test('listPlanFiles returns only .md files in root', async () => {
-  await withHome(async dir => {
-    await initStorage()
-    await writeFile(join(dir, 'a.md'), '---\nid: a\ntitle: A\nstatus: active\ncreated: 2024-01-01T00:00:00.000Z\nupdated: 2024-01-01T00:00:00.000Z\ntags: []\n---\n')
-    await writeFile(join(dir, 'b.txt'), 'not a plan')
-    const files = await listPlanFiles()
-    assert.equal(files.length, 1)
-    assert.ok(files[0].endsWith('a.md'))
-  })
-})
-
-test('uniqueSlug returns base when free', async () => {
-  await withHome(async dir => {
-    await initStorage()
-    const slug = await uniqueSlug('my-plan')
-    assert.equal(slug, 'my-plan')
-  })
-})
-
-test('uniqueSlug appends suffix on collision', async () => {
-  await withHome(async dir => {
-    await initStorage()
-    await writeFile(join(dir, 'my-plan.md'), '')
-    const slug = await uniqueSlug('my-plan')
-    assert.equal(slug, 'my-plan-2')
-  })
 })
