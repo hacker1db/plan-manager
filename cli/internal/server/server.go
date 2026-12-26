@@ -882,8 +882,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		case "/icon.png":
 			s.serveAsset(w, r, "icon.png", "image/png", false)
 			return
-		case "/style.css":
-			s.serveAsset(w, r, "style.css", "text/css; charset=utf-8", false)
+		case "/style.css", "/plan.css", "/editor.css":
+			s.serveAsset(w, r, path[1:], "text/css; charset=utf-8", false)
 			return
 		case "/app.js", "/plan.js", "/webmcp.js":
 			s.serveAsset(w, r, path[1:], "application/javascript; charset=utf-8", false)

@@ -14,6 +14,11 @@ function loadMermaid(): Promise<Mermaid> {
       // strict: labels are sanitized and click handlers are disabled.
       securityLevel: "strict",
       suppressErrorRendering: true,
+      // Mermaid 12 defaults to ELK, a 1.4 MB script (390 KB compressed). dagre draws the same
+      // diagrams for a fraction of that; a diagram can still ask for `layout: elk` itself.
+      layout: "dagre",
+      // The site-wide layout would otherwise replace the one swimlane diagrams need.
+      swimlane: { layout: "swimlane" },
       // Keep %%{init}%% directives from swapping in their own CSS or theme.
       secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "theme", "themeCSS", "themeVariables", "fontFamily", "htmlLabels"],
       // SVG <text> labels instead of HTML in <foreignObject>, so DOMPurify keeps them.
@@ -37,6 +42,10 @@ function loadMermaid(): Promise<Mermaid> {
       },
     })
     return mermaid
+  }).catch((error: unknown) => {
+    // Let the next diagram retry after a failed download.
+    configured = null
+    throw error
   })
   return configured
 }
@@ -99,15 +108,27 @@ export function showDiagramError(figure: HTMLElement, source: string, message: s
 
 let sequence = 0
 
-// Svelte action for the rendered plan article.
-export function mermaidDiagrams(root: HTMLElement): { destroy(): void } {
-  let cancelled = false
-  for (const figure of root.querySelectorAll<HTMLElement>('figure.mermaid-diagram[data-mermaid="pending"]')) {
-    const source = figure.querySelector("code.language-mermaid")?.textContent ?? ""
-    const id = `mermaid-${++sequence}`
-    renderMermaid(id, source)
-      .then(image => { if (!cancelled) showDiagram(figure, source, image) })
-      .catch((reason: unknown) => { if (!cancelled) showDiagramError(figure, source, reason instanceof Error ? reason.message : String(reason)) })
+function renderFigure(figure: HTMLElement): void {
+  const source = figure.querySelector("code.language-mermaid")?.textContent ?? ""
+  const id = `mermaid-${++sequence}`
+  renderMermaid(id, source)
+    .then(image => showDiagram(figure, source, image))
+    .catch((reason: unknown) => showDiagramError(figure, source, reason instanceof Error ? reason.message : String(reason)))
+}
+
+// Renders each pending diagram under `root` when it is about to scroll into view, so Mermaid is
+// not downloaded for a diagram nobody reaches. Printing starts the rest, but
+// browsers do not wait for it, so a first print can still show the source of an unvisited diagram.
+export function mermaidDiagrams(root: ParentNode): void {
+  const pending = new Set(root.querySelectorAll<HTMLElement>('figure.mermaid-diagram[data-mermaid="pending"]'))
+  const show = (figure: HTMLElement) => {
+    if (!pending.delete(figure)) return
+    observer.unobserve(figure)
+    renderFigure(figure)
   }
-  return { destroy() { cancelled = true } }
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) show(entry.target as HTMLElement)
+  }, { rootMargin: "600px 0px" })
+  for (const figure of pending) observer.observe(figure)
+  window.addEventListener("beforeprint", () => { for (const figure of [...pending]) show(figure) })
 }
