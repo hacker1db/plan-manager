@@ -100,7 +100,7 @@ func TestRevisionViewOmitsPlanContent(t *testing.T) {
 func TestResponsesAreCompressedAndAssetsRevalidate(t *testing.T) {
 	ts := startServer(t, map[string]string{"a.md": planFile("plan_a", "", strings.Repeat("word ", 400))})
 	gz := map[string]string{"Accept-Encoding": "gzip, deflate, br"}
-	for _, path := range []string{"/", "/plans/plan_a", "/style.css", "/app.js", "/plan.js", "/api/plans/plan_a"} {
+	for _, path := range []string{"/", "/plans/plan_a", "/style.css", "/plan.css", "/editor.css", "/app.js", "/plan.js", "/api/plans/plan_a"} {
 		plain, want := ts.raw(path, map[string]string{"Accept-Encoding": "gzip;q=0"})
 		if plain.StatusCode != 200 || plain.Header.Get("Content-Encoding") != "" {
 			t.Fatalf("%s uncompressed: %d %v", path, plain.StatusCode, plain.Header)

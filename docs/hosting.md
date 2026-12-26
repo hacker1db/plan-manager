@@ -12,10 +12,13 @@ Commit application source, migrations, tests, `pnpm-lock.yaml`, and `.env.exampl
 
 The canonical browser UI lives in `src/dashboard/`. Hosted library and detail pages package the same HTML shells and JavaScript used by the local server, and generate their stylesheet, scripts, and favicon from that directory before web development and builds. Hosted APIs adapt authenticated cloud data to the browser contract; local filesystem and editor actions remain local-only. Do not maintain a second hosted dashboard implementation or a separate app package.
 
-Page weight matters most on a phone:
+Page weight matters most on a phone, so hosted plan pages are server-rendered HTML without the Svelte or SvelteKit runtime (`csr = false`):
 
+- Browser behavior lives in `src/lib/hosted/client/`. `src/lib/hosted/client-entry.ts` lists the scripts, and `vite.config.ts` emits them as `/_app/library.js`, `/_app/plan.js`, and `/_app/diagrams.js`. `library.ts` imports the shared `src/dashboard/app.js`. A Svelte component on these pages must not use `onMount` or event handlers.
+- `/_app/diagrams.js` (Mermaid) is added only to a plan that has a diagram, and each diagram renders shortly before it scrolls into view. Flowcharts use the `dagre` layout; a diagram that sets `layout: elk` still gets ELK, which is a much larger download.
 - The library first loads the 24 newest plans (`/api/plans?view=cards&limit=24`), with counts and tags for the whole library. A filter, a tag, or "Show all" loads the rest once.
 - Update checks send the last fingerprint (`known=`) or ask for the revision only (`/api/plans/<id>?view=revision`), and stop while the page is hidden.
+- `src/dashboard/plan.css` holds plan-page styles and `editor.css` holds local-only styles. `test/hosted/dashboard.test.tsx` sets a size budget for each shared asset.
 
 The stable SvelteKit 3 toolchain requires Node.js 22.17 or newer. Vercel runs the Node.js 22 runtime (`nodejs22.x` in `vite.config.ts`); keep local development compatible.
 

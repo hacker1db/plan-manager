@@ -10,3 +10,12 @@ export function hostedShell(body: string, revision?: string): string {
     .replaceAll('data-dashboard-environment="local"', 'data-dashboard-environment="hosted"')
   return revision === undefined ? hosted : hosted.replace('<div id="detail">', `<div id="detail" data-revision="${escapeAttribute(revision)}">`)
 }
+
+const PLACEHOLDER = '<p class="loading">Loading plan…</p>'
+
+// The plan page's shell around the server-rendered plan, which replaces the loading placeholder.
+export function hostedPlanShell(body: string, revision: string): { before: string; after: string } {
+  const [before, after, ...rest] = hostedShell(body, revision).split(PLACEHOLDER)
+  if (before === undefined || after === undefined || rest.length) throw new Error("plan.html must have exactly one loading placeholder")
+  return { before, after }
+}
