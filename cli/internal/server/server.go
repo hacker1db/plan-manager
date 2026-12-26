@@ -82,6 +82,7 @@ type Server struct {
 	home, archive string
 	host          string
 	csrf          string
+	etagSalt      string
 	accessToken   string
 	ticketMu      sync.Mutex
 	tickets       map[string]time.Time
@@ -206,6 +207,9 @@ func Start(opts Options) (*Server, error) {
 	token := make([]byte, 32)
 	_, _ = rand.Read(token)
 	s.csrf = hex.EncodeToString(token)
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	s.etagSalt = hex.EncodeToString(salt)
 	s.tickets = map[string]time.Time{}
 	s.accessToken = opts.AccessToken
 	if s.accessToken == "" {
@@ -637,20 +641,22 @@ func etagMatches(header, etag string) bool {
 }
 
 func acceptsGzip(r *http.Request) bool {
-	for _, item := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		parts := strings.Split(strings.TrimSpace(item), ";")
-		if !strings.EqualFold(strings.TrimSpace(parts[0]), "gzip") {
-			continue
-		}
-		for _, param := range parts[1:] {
-			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
-			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
-				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
-					return false
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for _, item := range strings.Split(header, ",") {
+			parts := strings.Split(strings.TrimSpace(item), ";")
+			if !strings.EqualFold(strings.TrimSpace(parts[0]), "gzip") {
+				continue
+			}
+			for _, param := range parts[1:] {
+				kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+				if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+						return false
+					}
 				}
 			}
+			return true
 		}
-		return true
 	}
 	return false
 }
@@ -1089,12 +1095,17 @@ func (s *Server) serveDetail(w http.ResponseWriter, r *http.Request, id string, 
 		return
 	}
 	format := "md"
-	renderCap := "pandoc:" + strconv.FormatBool(s.pandocAvailable())
+	var renderCap string
 	if p.Format == "mdx" {
 		format = "mdx"
 		renderCap = "mdx"
+	} else {
+		renderCap = "pandoc:" + strconv.FormatBool(s.pandocAvailable())
 	}
-	etag := weakETag([]byte(p.revision), []byte(format), []byte(strconv.FormatBool(p.isArchived)), []byte(p.filePath), []byte(renderCap))
+	// Detail ETag intentionally excludes global `sequence` (unrelated plan edits
+	// do not change this plan) and includes per-process `etagSalt` so a server
+	// restart or upgrade never validates stale rendered HTML.
+	etag := weakETag([]byte(s.etagSalt), []byte(p.revision), []byte(format), []byte(strconv.FormatBool(p.isArchived)), []byte(p.filePath), []byte(renderCap))
 	if etagMatches(r.Header.Get("If-None-Match"), etag) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")

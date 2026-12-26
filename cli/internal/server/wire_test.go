@@ -82,10 +82,32 @@ func TestStaticAssetsSupportGzipAndETagRevalidation(t *testing.T) {
 		t.Fatalf("gzipped style.css (%d) not smaller than plain (%d)", len(gzBody), len(plain))
 	}
 
-	// Conditional request with matching ETag returns 304 and zero body bytes.
+	// Conditional request with matching ETag returns 304 and zero body bytes, keeping headers.
 	res304, body304 := ts.rawGet("/style.css", "gzip", etag, false)
 	if res304.StatusCode != http.StatusNotModified || len(body304) != 0 {
 		t.Fatalf("304 check: status=%d len=%d", res304.StatusCode, len(body304))
+	}
+	if res304.Header.Get("ETag") != etag || !strings.Contains(res304.Header.Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("304 headers: etag=%q vary=%q", res304.Header.Get("ETag"), res304.Header.Get("Vary"))
+	}
+
+	// If-None-Match list, strong form, and wildcard all match per RFC 9110 weak comparison.
+	strong := strings.TrimPrefix(etag, "W/")
+	for _, header := range []string{strong, `"other", ` + etag, "*"} {
+		r, b := ts.rawGet("/style.css", "gzip", header, false)
+		if r.StatusCode != http.StatusNotModified || len(b) != 0 {
+			t.Fatalf("If-None-Match %q: status=%d len=%d", header, r.StatusCode, len(b))
+		}
+	}
+
+	// HTML 304 preserves security headers (CSP and X-Frame-Options).
+	resIdx, _ := ts.rawGet("/", "gzip", "", false)
+	resIdx304, bodyIdx304 := ts.rawGet("/", "gzip", resIdx.Header.Get("ETag"), false)
+	if resIdx304.StatusCode != http.StatusNotModified || len(bodyIdx304) != 0 {
+		t.Fatalf("index 304: status=%d len=%d", resIdx304.StatusCode, len(bodyIdx304))
+	}
+	if resIdx304.Header.Get("Content-Security-Policy") == "" || resIdx304.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("index 304 security headers missing: csp=%q xfo=%q", resIdx304.Header.Get("Content-Security-Policy"), resIdx304.Header.Get("X-Frame-Options"))
 	}
 
 	// Explicit gzip;q=0 returns identity encoding.
@@ -157,6 +179,16 @@ func TestAPIEndpointsSupportGzipAndETagRevalidation(t *testing.T) {
 		t.Fatalf("/api/plans/wire_plan 304: status=%d len=%d", resDetail304.StatusCode, len(bodyDetail304))
 	}
 
+	// Unauthenticated request with matching ETag still gets 401 (auth runs before ETag check).
+	resUnauth, _ := ts.rawGet("/api/plans/wire_plan", "gzip", detailETag, false)
+	if resUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated ETag check: status=%d, want 401", resUnauth.StatusCode)
+	}
+	resListUnauth, _ := ts.rawGet("/api/plans", "gzip", listETag, false)
+	if resListUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated list ETag check: status=%d, want 401", resListUnauth.StatusCode)
+	}
+
 	// Modify plan on disk: both /api/plans and /api/plans/wire_plan must return 200 with a fresh ETag.
 	updated := "---\nid: wire_plan\ntitle: Wire Test Updated\nstatus: active\ncreated: '2026-10-01T00:00:00.000Z'\nupdated: '2026-10-02T00:00:00.000Z'\ntags: [perf]\n---\n\n# Updated\n\n" + body
 	if err := os.WriteFile(filepath.Join(ts.home, "wire.md"), []byte(updated), 0o600); err != nil {
@@ -220,5 +252,12 @@ func TestFailedMDXRenderOmitsETag(t *testing.T) {
 	}
 	if got := res.Header.Get("ETag"); got != "" {
 		t.Fatalf("failed render emitted ETag %q, want empty", got)
+	}
+
+	// Once the background render finishes, subsequent fetches emit an ETag.
+	time.Sleep(100 * time.Millisecond)
+	resDone, _ := ts.rawGet("/api/plans/slow_etag", "", "", true)
+	if resDone.StatusCode != http.StatusOK || resDone.Header.Get("ETag") == "" {
+		t.Fatalf("after render finished: status=%d etag=%q", resDone.StatusCode, resDone.Header.Get("ETag"))
 	}
 }
