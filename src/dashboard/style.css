@@ -500,6 +500,8 @@ main { min-width: 0; }
   color: var(--tag);
 }
 
+.cards > .show-all { grid-column: 1 / -1; justify-content: center; padding: 14px; }
+
 .plan-actions {
   display: flex;
   flex-wrap: wrap;
