@@ -1319,6 +1319,7 @@ async function loadPlan() {
   const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
   if (result.notModified) {
     state.etag = result.etag
+    if (state.plan) render()
     return
   }
   state.etag = result.etag
@@ -1330,8 +1331,15 @@ async function reconcileHostedRevision() {
   if (!state.plan || document.hidden) return
   try {
     const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
+    if (result.notModified) {
+      state.etag = result.etag
+      return
+    }
+    if (result.value.revision !== state.plan.revision) {
+      window.location.reload()
+      return
+    }
     state.etag = result.etag
-    if (!result.notModified && result.value.revision !== state.plan.revision) window.location.reload()
   } catch {
     liveDot.classList.add('disconnected')
     liveLabel.textContent = 'Unavailable'
@@ -1342,8 +1350,16 @@ async function reconcileRevision() {
   if (!state.plan) return
   try {
     const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
+    if (result.notModified) {
+      state.etag = result.etag
+      return
+    }
+    // Only record an ETag that describes the revision currently loaded in state.plan.
+    if (result.value.revision !== state.plan.revision) {
+      remoteChanged()
+      return
+    }
     state.etag = result.etag
-    if (!result.notModified && result.value.revision !== state.plan.revision) remoteChanged()
   } catch {
     if (!(state.editing && state.dirty)) window.location.reload()
   }

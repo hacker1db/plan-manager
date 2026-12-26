@@ -128,6 +128,7 @@ async function changeStatus(plan, status) {
     await loadPlans()
   } catch (requestError) {
     toast(requestError.message, 'error')
+    render()
   }
 }
 
@@ -141,6 +142,7 @@ async function archivePlan(plan) {
     await loadPlans()
   } catch (requestError) {
     toast(requestError.message, 'error')
+    render()
   }
 }
 
@@ -259,17 +261,19 @@ function render() {
 }
 
 async function loadPlans() {
-  if (document.hidden && state.etag !== null && state.etagQuery === state.query) return
-  const pathname = state.query ? `/api/plans?q=${encodeURIComponent(state.query)}` : '/api/plans'
-  const ifNoneMatch = state.etagQuery === state.query ? state.etag : null
+  const query = state.query
+  if (document.hidden && state.etag !== null && state.etagQuery === query) return
+  const pathname = query ? `/api/plans?q=${encodeURIComponent(query)}` : '/api/plans'
+  const ifNoneMatch = state.etagQuery === query ? state.etag : null
   const result = await requestConditional(pathname, ifNoneMatch)
+  if (query !== state.query) return
   if (result.notModified) {
     state.etag = result.etag
     return
   }
   const value = result.value
   state.etag = result.etag
-  state.etagQuery = state.query
+  state.etagQuery = query
   state.plans = value.plans
   state.fingerprint = value.fingerprint
   warningElement.hidden = value.malformed.length === 0
