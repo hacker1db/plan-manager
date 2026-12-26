@@ -5,4 +5,4 @@
   let { data }: { data: PageData } = $props()
 </script>
 
-<SharedDashboard view={{ kind: "plan", plan: data.plan, markdown: data.markdown, html: data.html }} />
+<SharedDashboard view={{ kind: "plan", plan: data.plan, format: data.format, html: data.html }} />

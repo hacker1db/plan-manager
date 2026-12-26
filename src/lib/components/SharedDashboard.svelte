@@ -3,11 +3,12 @@
   import { libraryBody, planBody } from "#lib/hosted/generated-dashboard.ts"
   import { hostedShell } from "#lib/hosted/shell.ts"
   import type { DashboardPlan } from "#lib/hosted/types.ts"
+  import type { PlanFormat } from "#lib/mdx/format.ts"
   import HostedPlanContent from "./HostedPlanContent.svelte"
 
   type View =
     | { kind: "library" }
-    | { kind: "plan"; plan: DashboardPlan; markdown: string; html: string }
+    | { kind: "plan"; plan: DashboardPlan; html: string; format?: PlanFormat; markdown?: string }
 
   let { view }: { view: View } = $props()
 
@@ -23,7 +24,7 @@
       const target = document.querySelector<HTMLElement>("#detail")
       if (target) {
         target.replaceChildren()
-        content = mount(HostedPlanContent, { target, props: { plan: view.plan, markdown: view.markdown, html: view.html } })
+        content = mount(HostedPlanContent, { target, props: { plan: view.plan, format: view.format, markdown: view.markdown, html: view.html } })
       }
     }
     // Load the shared dashboard script after the page is interactive (Next's afterInteractive).

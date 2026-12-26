@@ -5,6 +5,8 @@ const state = {
   query: '',
   csrfToken: null,
   fingerprint: null,
+  etag: null,
+  etagQuery: null,
   searchTimer: null,
 }
 const hosted = document.documentElement.dataset.dashboardEnvironment === 'hosted'
@@ -18,6 +20,18 @@ const liveDot = document.querySelector('#live-dot')
 const liveLabel = document.querySelector('#live-label')
 const sidebar = document.querySelector('#sidebar')
 const filterToggle = document.querySelector('#filter-toggle')
+
+async function requestConditional(pathname, etag) {
+  const response = await fetch(pathname, {
+    headers: etag ? { 'If-None-Match': etag } : {},
+  })
+  if (response.status === 304) {
+    return { notModified: true, etag: response.headers.get('ETag') || etag, value: null }
+  }
+  const value = await response.json()
+  if (!response.ok) throw new Error(value.error || `Request failed with ${response.status}`)
+  return { notModified: false, etag: response.headers.get('ETag'), value }
+}
 
 async function request(pathname, options = {}) {
   const response = await fetch(pathname, {
@@ -245,8 +259,17 @@ function render() {
 }
 
 async function loadPlans() {
+  if (document.hidden && state.etag !== null && state.etagQuery === state.query) return
   const pathname = state.query ? `/api/plans?q=${encodeURIComponent(state.query)}` : '/api/plans'
-  const value = await request(pathname)
+  const ifNoneMatch = state.etagQuery === state.query ? state.etag : null
+  const result = await requestConditional(pathname, ifNoneMatch)
+  if (result.notModified) {
+    state.etag = result.etag
+    return
+  }
+  const value = result.value
+  state.etag = result.etag
+  state.etagQuery = state.query
   state.plans = value.plans
   state.fingerprint = value.fingerprint
   warningElement.hidden = value.malformed.length === 0

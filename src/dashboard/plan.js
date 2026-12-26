@@ -2,6 +2,7 @@ const state = {
   id: decodeURIComponent(window.location.pathname.split('/').filter(Boolean).at(-1)),
   plan: null,
   csrfToken: null,
+  etag: null,
   // Source editor state. `draft` is the source of truth while editing.
   editing: false,
   draft: '',
@@ -17,6 +18,22 @@ const hosted = document.documentElement.dataset.dashboardEnvironment === 'hosted
 const detailElement = document.querySelector('#detail')
 const liveDot = document.querySelector('#live-dot')
 const liveLabel = document.querySelector('#live-label')
+
+async function requestConditional(pathname, etag) {
+  const response = await fetch(pathname, {
+    headers: etag ? { 'If-None-Match': etag } : {},
+  })
+  if (response.status === 304) {
+    return { notModified: true, etag: response.headers.get('ETag') || etag, value: null }
+  }
+  const value = await response.json()
+  if (!response.ok) {
+    const failure = new Error(value.error || `Request failed with ${response.status}`)
+    failure.status = response.status
+    throw failure
+  }
+  return { notModified: false, etag: response.headers.get('ETag'), value }
+}
 
 async function request(pathname, options = {}) {
   const response = await fetch(pathname, {
@@ -1299,16 +1316,22 @@ function render() {
 }
 
 async function loadPlan() {
-  const plan = await request(`/api/plans/${encodeURIComponent(state.id)}`)
-  state.plan = plan
+  const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
+  if (result.notModified) {
+    state.etag = result.etag
+    return
+  }
+  state.etag = result.etag
+  state.plan = result.value
   render()
 }
 
 async function reconcileHostedRevision() {
-  if (!state.plan) return
+  if (!state.plan || document.hidden) return
   try {
-    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}`)
-    if (latest.revision !== state.plan.revision) window.location.reload()
+    const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
+    state.etag = result.etag
+    if (!result.notModified && result.value.revision !== state.plan.revision) window.location.reload()
   } catch {
     liveDot.classList.add('disconnected')
     liveLabel.textContent = 'Unavailable'
@@ -1318,8 +1341,9 @@ async function reconcileHostedRevision() {
 async function reconcileRevision() {
   if (!state.plan) return
   try {
-    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}`)
-    if (latest.revision !== state.plan.revision) remoteChanged()
+    const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
+    state.etag = result.etag
+    if (!result.notModified && result.value.revision !== state.plan.revision) remoteChanged()
   } catch {
     if (!(state.editing && state.dirty)) window.location.reload()
   }
@@ -1362,7 +1386,9 @@ document.addEventListener('visibilitychange', () => {
 async function start() {
   try {
     if (hosted) {
-      state.plan = { revision: detailElement.dataset.revision }
+      const revision = detailElement.dataset.revision
+      state.plan = { revision }
+      state.etag = revision ? `W/"${revision}"` : null
       detailElement.querySelector('[data-copy-source]')?.addEventListener('click', copyMarkdown)
       document.title = `${detailElement.querySelector('h1')?.textContent ?? 'Plan'} · Plan Library`
       for (const footer of document.querySelectorAll('footer span:last-child')) {

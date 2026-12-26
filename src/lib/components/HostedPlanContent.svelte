@@ -1,17 +1,19 @@
 <script lang="ts">
-  import { sourceFormat } from "#lib/mdx/format.ts"
+  import { sourceFormat, type PlanFormat } from "#lib/mdx/format.ts"
   import { PLAN_STATUSES, type PlanStatus } from "#lib/types.ts"
   import type { DashboardPlan } from "#lib/hosted/types.ts"
   import { requestStatusChange } from "#lib/hosted/status.ts"
   import { mermaidDiagrams } from "#lib/hosted/mermaid.ts"
 
   // `html` is escaped static markup produced on the server by src/lib/server/plan-markdown.tsx.
-  let { plan, markdown, html }: { plan: DashboardPlan; markdown: string; html: string } = $props()
+  let { plan, html, format, markdown }: { plan: DashboardPlan; html: string; format?: PlanFormat; markdown?: string } = $props()
 
   let copyMessage = $state("")
   let copying = $state(false)
   let saving = $state(false)
-  const formatLabel = $derived(sourceFormat(markdown) === "mdx" ? "MDX" : "Markdown")
+  let cachedSource: { revision: string; text: string } | null = null
+  const resolvedFormat = $derived(format ?? (markdown !== undefined ? sourceFormat(markdown) : "md"))
+  const formatLabel = $derived(resolvedFormat === "mdx" ? "MDX" : "Markdown")
 
   async function changeStatus(status: PlanStatus, select?: HTMLSelectElement) {
     if (status === plan.status) return
@@ -31,11 +33,21 @@
     }
   }
 
+  async function loadSource(): Promise<string> {
+    if (markdown !== undefined) return markdown
+    if (cachedSource?.revision === plan.revision) return cachedSource.text
+    const response = await fetch(`/api/v1/plans/${encodeURIComponent(plan.id)}/content`, { credentials: "same-origin" })
+    if (!response.ok) throw new Error(`Request failed with ${response.status}`)
+    const text = await response.text()
+    cachedSource = { revision: plan.revision, text }
+    return text
+  }
+
   async function copySource() {
     copying = true
     copyMessage = ""
     try {
-      await navigator.clipboard.writeText(markdown)
+      await navigator.clipboard.writeText(await loadSource())
       copyMessage = `${formatLabel} copied`
     } catch {
       copyMessage = `Could not copy ${formatLabel}. Try Download ${formatLabel} instead.`
