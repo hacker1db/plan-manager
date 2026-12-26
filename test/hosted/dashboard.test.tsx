@@ -7,7 +7,7 @@ import { diagramImage } from "../../src/lib/hosted/mermaid"
 import { libraryBody, planBody } from "../../src/lib/hosted/generated-dashboard"
 import { hostedShell } from "../../src/lib/hosted/shell"
 import { requestStatusChange } from "../../src/lib/hosted/status"
-import { access, readFile } from "node:fs/promises"
+import { access, readFile, stat } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { resolve } from "node:path"
 import { closeViteServer, load } from "./vite-ssr"
@@ -158,4 +158,13 @@ test("plan markup is rendered on the server and the client bundle never imports 
   const imports = content.match(/^\s*import .*$/gm) ?? []
   assert.ok(imports.length > 0)
   for (const line of imports) assert.doesNotMatch(line, /react|plan-markdown|[$#]lib\/server/)
+})
+
+test("dashboard assets stay within their size budgets", async () => {
+  const root = resolve(fileURLToPath(new URL("../..", import.meta.url)))
+  // Uncompressed bytes. Raise a budget only on purpose: every page view pays for it.
+  for (const [file, budget] of [["icon.png", 8_000]] as const) {
+    const { size } = await stat(resolve(root, "src/dashboard", file))
+    assert.ok(size <= budget, `${file} is ${size} bytes; budget ${budget}`)
+  }
 })
