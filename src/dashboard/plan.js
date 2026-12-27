@@ -1354,12 +1354,12 @@ async function reconcileRevision() {
       state.etag = result.etag
       return
     }
-    // Only record an ETag that describes the revision currently loaded in state.plan.
     if (result.value.revision !== state.plan.revision) {
       remoteChanged()
       return
     }
-    state.etag = result.etag
+    // Same revision with a 200 (e.g. after server restart or recovered render):
+    // keep state.etag aligned with state.plan unless we loaded the new body.
   } catch {
     if (!(state.editing && state.dirty)) window.location.reload()
   }
