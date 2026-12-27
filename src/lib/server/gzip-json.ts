@@ -1,9 +1,10 @@
 import { createGunzip } from "node:zlib"
 import { ValidationError } from "./sanitize.ts"
 
-// Covers MAX_MARKDOWN_BYTES (1 MiB) plus JSON escaping and metadata envelope.
+// MAX_UPLOAD_DECOMPRESSED_BYTES covers the 6x worst-case JSON \uXXXX expansion of
+// MAX_MARKDOWN_BYTES (1 MiB) plus metadata envelope, while bounding gzip bombs.
 export const MAX_UPLOAD_COMPRESSED_BYTES = 1536 * 1024
-export const MAX_UPLOAD_DECOMPRESSED_BYTES = 1536 * 1024
+export const MAX_UPLOAD_DECOMPRESSED_BYTES = 6 * 1024 * 1024 + 64 * 1024
 
 export class PayloadTooLargeError extends Error {
   constructor(message = "Request body too large") {

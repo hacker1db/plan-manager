@@ -681,10 +681,20 @@ func sendPush(endpoint, token string, body []byte, compressed bool) (*http.Respo
 	return httpClient.Do(req)
 }
 
+func marshalPushJSON(p PushPayload) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(p); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
 // Push uploads one plan version.
 func Push(site Site, token string, p PushPayload) (PushResult, error) {
 	p = p.Normalized()
-	rawBody, err := json.Marshal(p)
+	rawBody, err := marshalPushJSON(p)
 	if err != nil {
 		return PushResult{}, err
 	}
