@@ -1,5 +1,6 @@
 import { apiError, forbidden, jsonResponse, PRIVATE_NO_STORE, publicPlan } from "#lib/server/api.ts"
 import { requireWriteToken } from "#lib/server/auth.ts"
+import { contentEncodingKind, readGzipJson } from "#lib/server/gzip-json.ts"
 import { requireJsonObject, requirePlanId } from "#lib/server/sanitize.ts"
 import { writePlan } from "#lib/server/store.ts"
 import type { HostedPlanInput } from "#lib/hosted/types.ts"
@@ -11,7 +12,9 @@ export const PUT: RequestHandler = async ({ request, params, locals }) => {
   if (denied) return denied
   try {
     const id = requirePlanId(params.id)
-    const body = requireJsonObject(await request.json()) as HostedPlanInput
+    const body = (contentEncodingKind(request) === "gzip"
+      ? requireJsonObject(await readGzipJson(request))
+      : requireJsonObject(await request.json())) as HostedPlanInput
     if (body.id !== id) return forbidden()
     const result = await writePlan(body)
     if (result.conflict) return jsonResponse({ error: "Revision conflict", currentRevision: result.plan?.revision ?? null }, { status: 409 })
