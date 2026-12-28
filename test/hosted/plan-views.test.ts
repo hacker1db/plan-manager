@@ -27,7 +27,8 @@ const owner = { auth: { user: { id: "user_owner" } } }
 async function get(route: string, path: string, params: Record<string, string> = {}, locals: unknown = owner) {
   ;(await load("/src/lib/server/env.ts")).setEnvironmentSource({ ...fixtureEnvironment(loadContract()), PLAN_MANAGER_OWNER_WORKOS_USER_IDS: "user_owner", DATABASE_URL: "postgres://fixture@db.example.invalid/plans" })
   const { GET } = await load(route)
-  const response: Response = await GET({ url: new URL(path, "https://plans.example"), params, locals })
+  const url = new URL(path, "https://plans.example")
+  const response: Response = await GET({ request: new Request(url), url, params, locals })
   return { status: response.status, cache: response.headers.get("cache-control"), body: await response.json() }
 }
 

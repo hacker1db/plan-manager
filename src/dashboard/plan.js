@@ -3,6 +3,7 @@ const state = {
   id: decodeURIComponent(window.location.pathname.split('/').filter(Boolean).at(-1)),
   plan: null,
   csrfToken: null,
+  etag: null,
   // Source editor state. `draft` is the source of truth while editing.
   editing: false,
   draft: '',
@@ -17,6 +18,22 @@ const state = {
 const detailElement = document.querySelector('#detail')
 const liveDot = document.querySelector('#live-dot')
 const liveLabel = document.querySelector('#live-label')
+
+async function requestConditional(pathname, etag) {
+  const response = await fetch(pathname, {
+    headers: etag ? { 'If-None-Match': etag } : {},
+  })
+  if (response.status === 304) {
+    return { notModified: true, etag: response.headers.get('ETag') || etag, value: null }
+  }
+  const value = await response.json()
+  if (!response.ok) {
+    const failure = new Error(value.error || `Request failed with ${response.status}`)
+    failure.status = response.status
+    throw failure
+  }
+  return { notModified: false, etag: response.headers.get('ETag'), value }
+}
 
 async function request(pathname, options = {}) {
   const response = await fetch(pathname, {
@@ -1293,8 +1310,9 @@ function render() {
 }
 
 async function loadPlan() {
-  const plan = await request(`/api/plans/${encodeURIComponent(state.id)}`)
-  state.plan = plan
+  const result = await requestConditional(`/api/plans/${encodeURIComponent(state.id)}`, state.etag)
+  state.etag = result.etag
+  if (!result.notModified) state.plan = result.value
   render()
 }
 
@@ -1302,6 +1320,7 @@ async function reconcileRevision() {
   if (!state.plan) return
   try {
     const latest = await request(`/api/plans/${encodeURIComponent(state.id)}?view=revision`)
+    // state.etag stays aligned with state.plan; only loadPlan, which loads the new body, moves it.
     if (latest.revision !== state.plan.revision) remoteChanged()
   } catch {
     if (!(state.editing && state.dirty)) window.location.reload()

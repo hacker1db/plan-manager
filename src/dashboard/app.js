@@ -15,6 +15,7 @@ const state = {
   query: '',
   csrfToken: null,
   fingerprint: null,
+  etag: null,
   searchTimer: null,
 }
 const hosted = document.documentElement.dataset.dashboardEnvironment === 'hosted'
@@ -28,6 +29,18 @@ const liveDot = document.querySelector('#live-dot')
 const liveLabel = document.querySelector('#live-label')
 const sidebar = document.querySelector('#sidebar')
 const filterToggle = document.querySelector('#filter-toggle')
+
+async function requestConditional(pathname, etag) {
+  const response = await fetch(pathname, {
+    headers: etag ? { 'If-None-Match': etag } : {},
+  })
+  if (response.status === 304) {
+    return { notModified: true, etag: response.headers.get('ETag') || etag, value: null }
+  }
+  const value = await response.json()
+  if (!response.ok) throw new Error(value.error || `Request failed with ${response.status}`)
+  return { notModified: false, etag: response.headers.get('ETag'), value }
+}
 
 async function request(pathname, options = {}) {
   const response = await fetch(pathname, {
@@ -116,6 +129,7 @@ async function changeStatus(plan, status) {
     await loadPlans()
   } catch (requestError) {
     toast(requestError.message, 'error')
+    render()
   }
 }
 
@@ -129,6 +143,7 @@ async function archivePlan(plan) {
     await loadPlans()
   } catch (requestError) {
     toast(requestError.message, 'error')
+    render()
   }
 }
 
@@ -290,21 +305,26 @@ function render() {
   if (partial) listElement.append(button(`Show all ${total} plans`, showAll, 'btn show-all'))
 }
 
-// With `refresh`, the server answers without a plan list when nothing has changed since the
-// last load of the same view.
+// The server answers without a plan list when nothing has changed since the last load of the
+// same view: a 304 for its ETag or, with `refresh` and no ETag, `unchanged` for its fingerprint.
 async function loadPlans({ refresh = false } = {}) {
+  const query = state.query
   const params = new URLSearchParams({ view: 'cards' })
-  if (state.query) params.set('q', state.query)
+  if (query) params.set('q', query)
   else if (!state.showAll) params.set('limit', FIRST_PAGE)
   const view = params.toString()
-  if (refresh && state.loaded === view && state.fingerprint) params.set('known', state.fingerprint)
+  const etag = state.loaded === view ? state.etag : null
+  if (document.hidden && etag) return
+  if (refresh && !etag && state.loaded === view && state.fingerprint) params.set('known', state.fingerprint)
   const sequence = ++state.requested
-  const value = await request(`/api/plans?${params}`)
+  const result = await requestConditional(`/api/plans?${params}`, etag)
   // Responses can arrive out of order; an older one must not replace a newer one.
-  if (sequence < state.applied) return
+  if (sequence < state.applied || query !== state.query) return
   state.applied = sequence
-  if (value.unchanged) return
+  if (result.notModified || result.value.unchanged) return
+  const value = result.value
   state.loaded = view
+  state.etag = result.etag
   state.plans = value.plans
   state.counts = value.counts
   state.tags = value.tags
