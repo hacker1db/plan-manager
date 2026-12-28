@@ -1,3 +1,4 @@
+// Local dashboard only; the hosted plan page is src/lib/hosted/client/plan.ts.
 const state = {
   id: decodeURIComponent(window.location.pathname.split('/').filter(Boolean).at(-1)),
   plan: null,
@@ -12,7 +13,6 @@ const state = {
   composerLine: null,
   composerQuote: null,
 }
-const hosted = document.documentElement.dataset.dashboardEnvironment === 'hosted'
 
 const detailElement = document.querySelector('#detail')
 const liveDot = document.querySelector('#live-dot')
@@ -69,13 +69,7 @@ async function mutate(suffix, options = {}) {
 
 async function copyMarkdown() {
   try {
-    const markdown = hosted
-      ? await fetch(`/api/v1/plans/${encodeURIComponent(state.id)}/content`).then(async response => {
-        if (!response.ok) throw new Error(`Request failed with ${response.status}`)
-        return response.text()
-      })
-      : state.plan.body
-    await navigator.clipboard.writeText(markdown)
+    await navigator.clipboard.writeText(state.plan.body)
     toast('Markdown copied')
   } catch {
     toast('Could not copy Markdown', 'error')
@@ -1164,7 +1158,7 @@ function typingTarget(target) {
 }
 
 document.addEventListener('keydown', event => {
-  if (hosted || state.editing || !state.plan) return
+  if (state.editing || !state.plan) return
   if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return
   if (typingTarget(event.target) || document.querySelector('dialog[open]') || popover.element) return
   if (event.key === 'h') {
@@ -1304,21 +1298,10 @@ async function loadPlan() {
   render()
 }
 
-async function reconcileHostedRevision() {
-  if (!state.plan) return
-  try {
-    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}`)
-    if (latest.revision !== state.plan.revision) window.location.reload()
-  } catch {
-    liveDot.classList.add('disconnected')
-    liveLabel.textContent = 'Unavailable'
-  }
-}
-
 async function reconcileRevision() {
   if (!state.plan) return
   try {
-    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}`)
+    const latest = await request(`/api/plans/${encodeURIComponent(state.id)}?view=revision`)
     if (latest.revision !== state.plan.revision) remoteChanged()
   } catch {
     if (!(state.editing && state.dirty)) window.location.reload()
@@ -1326,12 +1309,6 @@ async function reconcileRevision() {
 }
 
 function connectEvents() {
-  if (hosted) {
-    liveDot.classList.remove('disconnected')
-    liveLabel.textContent = 'Checking for updates'
-    setInterval(reconcileHostedRevision, 15000)
-    return
-  }
   const events = new EventSource('/_events')
   events.addEventListener('open', () => {
     liveDot.classList.remove('disconnected')
@@ -1361,16 +1338,6 @@ document.addEventListener('visibilitychange', () => {
 
 async function start() {
   try {
-    if (hosted) {
-      state.plan = { revision: detailElement.dataset.revision }
-      detailElement.querySelector('[data-copy-source]')?.addEventListener('click', copyMarkdown)
-      document.title = `${detailElement.querySelector('h1')?.textContent ?? 'Plan'} · Plan Library`
-      for (const footer of document.querySelectorAll('footer span:last-child')) {
-        footer.textContent = 'Private · Owner access'
-      }
-      connectEvents()
-      return
-    }
     const session = await request('/_session')
     state.csrfToken = session.csrfToken
     await loadPlan()
@@ -1390,3 +1357,6 @@ async function start() {
 }
 
 start()
+
+// WebMCP preview: only when the server marked the page (PLAN_WEBMCP_PREVIEW=1).
+if (document.documentElement.dataset.webmcp === 'preview') import('/webmcp.js')

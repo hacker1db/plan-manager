@@ -788,14 +788,27 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if !s.requireAccess(w, r) {
 			return
 		}
+		cards := r.URL.Query().Get("view") == "cards"
+		if known := r.URL.Query().Get("known"); cards && known != "" && known == fingerprint {
+			writeJSON(w, 200, map[string]any{"unchanged": true, "fingerprint": fingerprint})
+			return
+		}
 		list, bad := s.index()
 		sortByTouched(list)
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-		out := []summary{}
+		found := make([]*strictPlan, 0, len(list))
 		for _, p := range list {
 			if matches(p, q) {
-				out = append(out, p.summary())
+				found = append(found, p)
 			}
+		}
+		if cards {
+			writeCompressedJSON(w, r, cardList(found, bad, fingerprint, r.URL.Query().Get("limit")))
+			return
+		}
+		out := []summary{}
+		for _, p := range found {
+			out = append(out, p.summary())
 		}
 		writeJSON(w, 200, map[string]any{"plans": out, "malformed": bad, "sequence": seq, "fingerprint": fingerprint})
 		return
@@ -803,7 +816,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 	if m := detailRoute.FindStringSubmatch(path); get && m != nil {
 		if s.requireAccess(w, r) {
-			s.serveDetail(w, unescape(m[1]), seq)
+			s.serveDetail(w, r, unescape(m[1]), seq)
 		}
 		return
 	}
@@ -858,22 +871,22 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if get && planPageRoute.MatchString(path) {
-		s.serveAsset(w, "plan.html", "text/html; charset=utf-8", true)
+		s.serveAsset(w, r, "plan.html", "text/html; charset=utf-8", true)
 		return
 	}
 	if get {
 		switch path {
 		case "/":
-			s.serveAsset(w, "index.html", "text/html; charset=utf-8", true)
+			s.serveAsset(w, r, "index.html", "text/html; charset=utf-8", true)
 			return
 		case "/icon.png":
-			s.serveAsset(w, "icon.png", "image/png", false)
+			s.serveAsset(w, r, "icon.png", "image/png", false)
 			return
-		case "/style.css":
-			s.serveAsset(w, "style.css", "text/css; charset=utf-8", false)
+		case "/style.css", "/plan.css", "/editor.css":
+			s.serveAsset(w, r, path[1:], "text/css; charset=utf-8", false)
 			return
 		case "/app.js", "/plan.js", "/webmcp.js":
-			s.serveAsset(w, path[1:], "application/javascript; charset=utf-8", false)
+			s.serveAsset(w, r, path[1:], "application/javascript; charset=utf-8", false)
 			return
 		}
 	}
@@ -887,7 +900,7 @@ func unescape(v string) string {
 	return v
 }
 
-func (s *Server) serveAsset(w http.ResponseWriter, name, contentType string, html bool) {
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType string, html bool) {
 	data, err := dashboardFS.ReadFile("dashboard/" + name)
 	if err != nil {
 		writeError(w, 500, "internal server error")
@@ -899,15 +912,31 @@ func (s *Server) serveAsset(w http.ResponseWriter, name, contentType string, htm
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType)
-	h.Set("Cache-Control", "no-store")
+	// Assets hold no plan data. The browser may keep them but must revalidate, so an upgraded
+	// binary is picked up at once and an unchanged asset costs a 304.
+	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
 	if html {
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 		h.Set("X-Frame-Options", "DENY")
 	}
-	w.WriteHeader(200)
-	_, _ = w.Write(data)
+	sum := sha256.Sum256(data)
+	etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	h.Set("ETag", etag)
+	if contentType != "image/png" {
+		h.Set("Vary", "Accept-Encoding")
+	}
+	if matchesETag(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if contentType == "image/png" {
+		w.WriteHeader(200)
+		_, _ = w.Write(data)
+		return
+	}
+	writeCompressed(w, r, data)
 }
 
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
@@ -961,7 +990,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) serveDetail(w http.ResponseWriter, id string, seq int) {
+func (s *Server) serveDetail(w http.ResponseWriter, r *http.Request, id string, seq int) {
 	p, err := s.findPlan(id)
 	if err != nil {
 		status := 500
@@ -973,6 +1002,11 @@ func (s *Server) serveDetail(w http.ResponseWriter, id string, seq int) {
 	}
 	if p == nil {
 		writeError(w, 404, "plan not found")
+		return
+	}
+	if r.URL.Query().Get("view") == "revision" {
+		// The page's change check: no rendering and no plan content.
+		writeJSON(w, 200, map[string]string{"id": p.ID, "revision": p.revision})
 		return
 	}
 	var html any
@@ -993,7 +1027,7 @@ func (s *Server) serveDetail(w http.ResponseWriter, id string, seq int) {
 			renderState = "failed"
 		}
 	}
-	writeJSON(w, 200, map[string]any{
+	writeCompressedJSON(w, r, map[string]any{
 		"id": p.ID, "title": p.Title, "status": p.Status, "created": p.Created, "updated": p.Updated,
 		"tags": p.Tags, "revision": p.revision, "format": format, "body": p.body, "html": html, "renderState": renderState,
 		"comments": plans.Comments(p.body),

@@ -2,6 +2,7 @@ import adapter from "@sveltejs/adapter-vercel"
 import { sveltekit } from "@sveltejs/kit/vite"
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte"
 import { defineConfig } from "vite"
+import { CLIENT_ENTRIES } from "./src/lib/hosted/client-entry.ts"
 import { CSP_DIRECTIVES } from "./src/lib/server/csp.ts"
 
 type CspDirectives = NonNullable<NonNullable<NonNullable<Parameters<typeof sveltekit>[0]>["csp"]>["directives"]>
@@ -9,6 +10,15 @@ type CspDirectives = NonNullable<NonNullable<NonNullable<Parameters<typeof svelt
 // SvelteKit 3 reads project configuration from the Vite plugin; svelte.config.js is no longer used.
 export default defineConfig({
   plugins: [
+    {
+      // Pages load no SvelteKit runtime (csr = false), so their scripts are extra client entries.
+      name: "plan-manager-client-entries",
+      apply: "build",
+      buildStart() {
+        if (this.environment.name !== "client") return
+        for (const { source, fileName } of Object.values(CLIENT_ENTRIES)) this.emitFile({ type: "chunk", id: source, fileName })
+      },
+    },
     sveltekit({
       preprocess: vitePreprocess(),
       // Node runtime: token hashing uses node:crypto scrypt and Neon/Blob server SDKs.

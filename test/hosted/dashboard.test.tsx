@@ -5,7 +5,9 @@ import { after } from "node:test"
 import { PlanMarkdown, markdownBody, mermaidSource, renderPlanHtml } from "../../src/lib/server/plan-markdown"
 import { diagramImage } from "../../src/lib/hosted/mermaid"
 import { libraryBody, planBody } from "../../src/lib/hosted/generated-dashboard"
-import { hostedShell } from "../../src/lib/hosted/shell"
+import { planCards } from "../../src/lib/hosted/cards"
+import { CLIENT_ENTRIES } from "../../src/lib/hosted/client-entry"
+import { hostedPlanShell, hostedShell } from "../../src/lib/hosted/shell"
 import { requestStatusChange } from "../../src/lib/hosted/status"
 import { access, readFile, stat } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
@@ -90,17 +92,18 @@ test("hosted shells and browser assets are generated from the canonical local da
   }
   assert.equal(libraryBody.trim(), await readBody("index.html"))
   assert.equal(planBody.trim(), await readBody("plan.html"))
-  for (const filename of ["app.js", "plan.js"]) {
-    assert.equal(await readFile(resolve(root, "static", filename), "utf8"), await readFile(resolve(dashboard, filename), "utf8"))
-  }
-  const libraryScript = await readFile(resolve(root, "static", "app.js"), "utf8")
-  const detailScript = await readFile(resolve(root, "static", "plan.js"), "utf8")
+  // The library script is bundled; the local plan script (editor, T3 dialog) is never hosted.
+  for (const filename of ["app.js", "plan.js"]) await assert.rejects(access(resolve(root, "static", filename)), { code: "ENOENT" })
+  assert.match(await readFile(resolve(root, "src/lib/hosted/client/library.ts"), "utf8"), /import "\.\.\/\.\.\/\.\.\/dashboard\/app\.js"/)
+  const libraryScript = await readFile(resolve(dashboard, "app.js"), "utf8")
+  const detailScript = await readFile(resolve(root, "src/lib/hosted/client/plan.ts"), "utf8")
   assert.match(libraryScript, /status\.className = 'status-select'/)
   assert.match(libraryScript, /for \(const value of \['active', 'completed', 'archived'\]\)/)
   assert.match(libraryScript, /if \(!hosted\) \{\s+actions\.append\(/)
-  assert.match(libraryScript, /setInterval\(\(\) => loadPlans\(\)/)
-  assert.match(detailScript, /if \(hosted\) \{[\s\S]*?setInterval\(reconcileHostedRevision, 15000\)/)
+  assert.match(libraryScript, /setInterval\(refreshPlans, 15000\)/)
+  assert.match(detailScript, /setInterval\(checkRevision, POLL_MS\)/)
   assert.equal(await readFile(resolve(root, "src", "app.css"), "utf8"), await readFile(resolve(dashboard, "style.css"), "utf8"))
+  assert.equal(await readFile(resolve(root, "src", "plan.css"), "utf8"), await readFile(resolve(dashboard, "plan.css"), "utf8"))
   assert.deepEqual(await readFile(resolve(root, "static", "dashboard-icon.png")), await readFile(resolve(dashboard, "icon.png")))
   await assert.rejects(access(resolve(root, "hosted")), { code: "ENOENT" })
 })
@@ -108,7 +111,7 @@ test("hosted shells and browser assets are generated from the canonical local da
 test("hosted plan toolbar offers status changes and archive like the local dashboard", async () => {
   const component = "/src/lib/components/HostedPlanContent.svelte"
   const plan = { id: "abc", title: "Plan", status: "active" as const, tags: [], created: "2026-01-01T00:00:00.000Z", updated: "2026-01-01T00:00:00.000Z", revision: "0123456789" }
-  const html = await renderSvelte(component, { plan, markdown: "# Plan", html: renderPlanHtml("# Plan") })
+  const html = await renderSvelte(component, { plan, format: "md", html: renderPlanHtml("# Plan") })
   assert.match(html, /<select class="status-select" aria-label="Plan status"/)
   for (const status of ["active", "completed", "archived"]) assert.match(html, new RegExp(`<option value="${status}"`))
   assert.match(html, /<option value="active" selected[^>]*>active<\/option>/)
@@ -117,12 +120,12 @@ test("hosted plan toolbar offers status changes and archive like the local dashb
   assert.match(html, /href="\/api\/v1\/plans\/abc\/content"[^>]*>Download Markdown/)
   assert.match(html, /class="btn danger"[^>]*>Archive</)
   assert.match(html, /<div class="document"><article class="markdown-body"><h1>Plan<\/h1><\/article>/)
-  const archived = await renderSvelte(component, { plan: { ...plan, status: "archived" }, markdown: "# Plan", html: "" })
+  const archived = await renderSvelte(component, { plan: { ...plan, status: "archived" }, format: "md", html: "" })
   assert.doesNotMatch(archived, />Archive</)
-  const mdx = await renderSvelte(component, { plan, markdown: "---\nformat: mdx\n---\n# Plan", html: "" })
+  const mdx = await renderSvelte(component, { plan, format: "mdx", html: "" })
   assert.match(mdx, /Copy MDX/)
   assert.match(mdx, /Download MDX/)
-  const hostile = await renderSvelte(component, { plan: { ...plan, title: "<img src=x onerror=alert(1)>", tags: ["<b>t</b>"] }, markdown: "# Plan", html: "" })
+  const hostile = await renderSvelte(component, { plan: { ...plan, title: "<img src=x onerror=alert(1)>", tags: ["<b>t</b>"] }, format: "md", html: "" })
   assert.doesNotMatch(hostile, /<img src=x|<b>t<\/b>/)
 })
 
@@ -145,11 +148,17 @@ test("hosted library and plan pages embed the canonical shell with the hosted ma
   assert.ok(library.includes(hostedShell(libraryBody)))
   assert.doesNotMatch(library, /data-dashboard-environment="local"/)
   const plan = { id: "abc", title: "Plan", status: "active" as const, tags: [], created: "2026-01-01T00:00:00.000Z", updated: "2026-01-01T00:00:00.000Z", revision: '"><script>x</script>' }
-  const detail = await renderSvelte(component, { view: { kind: "plan", plan, markdown: "# Plan", html: "" } })
+  const detail = await renderSvelte(component, { view: { kind: "plan", plan, format: "md", html: "<h1>Rendered</h1>" } })
   assert.match(detail, /<div id="detail" data-revision="&quot;&gt;&lt;script&gt;x&lt;\/script&gt;">/)
   assert.doesNotMatch(detail, /<script>x/)
+  // The plan is in the server's HTML once, in place of the loading placeholder.
+  assert.equal(detail.split("<h1>Rendered</h1>").length, 2)
+  assert.doesNotMatch(detail, /Loading plan/)
+  assert.ok(detail.indexOf("<h1>Rendered</h1>") > detail.indexOf('<div id="detail"') && detail.indexOf("<h1>Rendered</h1>") < detail.indexOf("<footer>"))
+  assert.throws(() => hostedPlanShell("<div></div>", "rev"), /loading placeholder/)
+  for (const page of [library, detail]) assert.match(page, /Private · Owner access/)
   assert.match(library, /<form method="post" action="\/sign-out">/)
-  assert.equal(hostedShell(planBody, "rev").replace(' data-revision="rev"', "").replace(/<form method="post" action="\/sign-out">[\s\S]*?<\/form>/, ""), planBody.replaceAll('data-dashboard-environment="local"', 'data-dashboard-environment="hosted"'))
+  assert.equal(hostedShell(planBody, "rev").replace(' data-revision="rev"', "").replace(/<form method="post" action="\/sign-out">[\s\S]*?<\/form>/, "").replace("Private · Owner access", "Local only · 127.0.0.1"), planBody.replaceAll('data-dashboard-environment="local"', 'data-dashboard-environment="hosted"'))
 })
 
 test("plan markup is rendered on the server and the client bundle never imports the React renderer", async () => {
@@ -160,10 +169,40 @@ test("plan markup is rendered on the server and the client bundle never imports 
   for (const line of imports) assert.doesNotMatch(line, /react|plan-markdown|[$#]lib\/server/)
 })
 
+test("hosted pages load only the script they need, and Mermaid only for a plan with a diagram", async () => {
+  const component = "/src/lib/components/SharedDashboard.svelte"
+  const { default: Component } = await load(component)
+  const { render } = await load("svelte/server")
+  const plan = { id: "abc", title: "A <b>", status: "active" as const, tags: [], created: "2026-01-01T00:00:00.000Z", updated: "2026-01-01T00:00:00.000Z", revision: "r" }
+  const head = (view: unknown): string => render(Component, { props: { view } }).head
+  const scripts = (html: string) => [...html.matchAll(/<script type="module" src="\/([^"]+)"/g)].map(match => match[1])
+  const plain = head({ kind: "plan", plan, format: "md", html: renderPlanHtml("# Plan") })
+  assert.deepEqual(scripts(head({ kind: "library" })), [CLIENT_ENTRIES.library.source])
+  assert.deepEqual(scripts(plain), [CLIENT_ENTRIES.plan.source])
+  assert.match(plain, /<title>A &lt;b> · Plan Library<\/title>/)
+  assert.deepEqual(scripts(head({ kind: "plan", plan, format: "md", html: renderPlanHtml("```mermaid\ngraph TD\n```") })), [CLIENT_ENTRIES.plan.source, CLIENT_ENTRIES.diagrams.source])
+  const root = resolve(fileURLToPath(new URL("../..", import.meta.url)))
+  for (const page of ["src/routes/plans/+page.server.ts", "src/routes/plans/[id]/+page.server.ts"]) {
+    assert.match(await readFile(resolve(root, page), "utf8"), /^export const csr = false$/m)
+  }
+})
+
+test("plan cards carry only what the list draws, with counts and tags for every match", () => {
+  const plan = (id: string, status: "active" | "completed" | "archived", tags: string[]) => ({ id, title: id, status, tags, created: "c", updated: "u", revision: "r", objectKey: "private/key" })
+  const matches = [plan("a", "active", ["x"]), plan("b", "completed", ["y", "x"]), plan("c", "active", ["w"])]
+  const first = planCards(matches, "1")
+  assert.deepEqual(first, {
+    plans: [{ id: "a", title: "a", status: "active", tags: ["x"], updated: "u" }],
+    counts: { all: 3, active: 2, completed: 1, archived: 0 },
+    tags: ["w", "x", "y"],
+  })
+  for (const limit of [null, "0", "-1", "abc", "1.5", "99"]) assert.equal(planCards(matches, limit).plans.length, 3, String(limit))
+})
+
 test("dashboard assets stay within their size budgets", async () => {
   const root = resolve(fileURLToPath(new URL("../..", import.meta.url)))
   // Uncompressed bytes. Raise a budget only on purpose: every page view pays for it.
-  for (const [file, budget] of [["icon.png", 8_000]] as const) {
+  for (const [file, budget] of [["icon.png", 8_000], ["style.css", 18_000], ["plan.css", 21_000], ["app.js", 14_000]] as const) {
     const { size } = await stat(resolve(root, "src/dashboard", file))
     assert.ok(size <= budget, `${file} is ${size} bytes; budget ${budget}`)
   }

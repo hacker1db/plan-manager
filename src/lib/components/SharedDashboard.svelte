@@ -1,53 +1,31 @@
 <script lang="ts">
-  import { mount, onMount, unmount } from "svelte"
   import { libraryBody, planBody } from "#lib/hosted/generated-dashboard.ts"
-  import { hostedShell } from "#lib/hosted/shell.ts"
+  import { clientEntry } from "#lib/hosted/client-entry.ts"
+  import { hostedPlanShell, hostedShell } from "#lib/hosted/shell.ts"
   import type { DashboardPlan } from "#lib/hosted/types.ts"
+  import type { PlanFormat } from "#lib/mdx/format.ts"
   import HostedPlanContent from "./HostedPlanContent.svelte"
 
   type View =
     | { kind: "library" }
-    | { kind: "plan"; plan: DashboardPlan; markdown: string; html: string }
+    | { kind: "plan"; plan: DashboardPlan; format: PlanFormat; html: string }
 
   let { view }: { view: View } = $props()
 
-  // The canonical local dashboard shell (src/dashboard/*.html), unchanged except for the
-  // hosted environment marker and the plan revision consumed by /plan.js.
-  const shell = $derived(view.kind === "library" ? hostedShell(libraryBody) : hostedShell(planBody, view.plan.revision))
-
-  onMount(() => {
-    let content: ReturnType<typeof mount> | undefined
-    if (view.kind === "plan") {
-      // Same as the Next.js portal: the toolbar and document replace the shell's
-      // loading placeholder inside #detail.
-      const target = document.querySelector<HTMLElement>("#detail")
-      if (target) {
-        target.replaceChildren()
-        content = mount(HostedPlanContent, { target, props: { plan: view.plan, markdown: view.markdown, html: view.html } })
-      }
-    }
-    // Load the shared dashboard script after the page is interactive (Next's afterInteractive).
-    const script = document.createElement("script")
-    script.src = view.kind === "library" ? "/app.js" : "/plan.js"
-    document.body.append(script)
-    // WebMCP preview (static/webmcp.js): Vite dev server only; production builds never mark the page.
-    let webmcp: HTMLScriptElement | undefined
-    if (view.kind === "plan" && import.meta.env.DEV) {
-      document.documentElement.dataset.webmcp = "preview"
-      webmcp = document.createElement("script")
-      webmcp.type = "module"
-      webmcp.src = "/webmcp.js"
-      document.body.append(webmcp)
-    }
-    return () => {
-      if (content) void unmount(content)
-      script.remove()
-      webmcp?.remove()
-      delete document.documentElement.dataset.webmcp
-    }
-  })
+  // Rendered on the server only (csr = false in src/routes/plans/+page.server.ts and [id]/+page.server.ts). The two halves of
+  // the plan shell are unbalanced HTML, which is safe in a server-rendered string but would not
+  // survive hydration.
+  const shell = $derived(view.kind === "plan" ? hostedPlanShell(planBody, view.plan.revision) : null)
 </script>
 
-<svelte:head><title>Plan Manager</title></svelte:head>
+<svelte:head>
+  <title>{view.kind === "plan" ? `${view.plan.title} · Plan Library` : "Plan Manager"}</title>
+  <script type="module" src={clientEntry(view.kind)}></script>
+  {#if view.kind === "plan" && view.html.includes('data-mermaid="pending"')}<script type="module" src={clientEntry("diagrams")}></script>{/if}
+</svelte:head>
 
-{@html shell}
+{#if view.kind === "plan" && shell}
+  {@html shell.before}<HostedPlanContent plan={view.plan} format={view.format} html={view.html} />{@html shell.after}
+{:else}
+  {@html hostedShell(libraryBody)}
+{/if}
