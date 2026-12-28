@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -81,33 +83,71 @@ func matchesETag(r *http.Request, etag string) bool {
 	return false
 }
 
-// writeCompressed sends a 200 response, gzipped when the client accepts it.
-// The caller sets the headers. Responses that carry the CSRF token use
-// writeJSON instead and are never compressed.
+// weakETag hashes the parts, separated so that moving bytes between them changes the tag.
+func weakETag(parts ...[]byte) string {
+	h := sha256.New()
+	for i, part := range parts {
+		if i > 0 {
+			_, _ = h.Write([]byte{0})
+		}
+		_, _ = h.Write(part)
+	}
+	return `W/"` + hex.EncodeToString(h.Sum(nil)[:16]) + `"`
+}
+
+const minGzipBytes = 256
+
+// writeCompressed sends a 200 response, gzipped when the client accepts it and
+// it is smaller. The caller sets the other headers. Responses that carry the
+// CSRF token use writeJSON instead and are never compressed.
 func writeCompressed(w http.ResponseWriter, r *http.Request, data []byte) {
 	h := w.Header()
 	h.Set("Vary", "Accept-Encoding")
-	if len(data) < 512 || !acceptsGzip(r) {
-		w.WriteHeader(200)
-		_, _ = w.Write(data)
-		return
+	if len(data) >= minGzipBytes && acceptsGzip(r) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, err := gz.Write(data)
+		if cerr := gz.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil && buf.Len() < len(data) {
+			h.Set("Content-Encoding", "gzip")
+			data = buf.Bytes()
+		}
 	}
-	h.Set("Content-Encoding", "gzip")
+	h.Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(200)
-	gz := gzip.NewWriter(w)
-	_, _ = gz.Write(data)
-	_ = gz.Close()
+	_, _ = w.Write(data)
 }
 
-func writeCompressedJSON(w http.ResponseWriter, r *http.Request, v any) {
-	var body bytes.Buffer
-	enc := json.NewEncoder(&body)
+func encodeJSON(v any) []byte {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		writeError(w, 500, "internal server error")
+	_ = enc.Encode(v)
+	return buf.Bytes()
+}
+
+// writeJSONConditional sends encoded JSON, or a 304 when the client already has
+// etag. An empty etag sends the body without one.
+func writeJSONConditional(w http.ResponseWriter, r *http.Request, etag string, data []byte) {
+	if etag != "" && matchesETag(r, etag) {
+		writeNotModifiedJSON(w, etag)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	writeCompressed(w, r, body.Bytes())
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	if etag != "" {
+		h.Set("ETag", etag)
+	}
+	writeCompressed(w, r, data)
+}
+
+func writeNotModifiedJSON(w http.ResponseWriter, etag string) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("ETag", etag)
+	h.Set("Vary", "Accept-Encoding")
+	w.WriteHeader(http.StatusNotModified)
 }

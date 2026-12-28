@@ -81,6 +81,7 @@ type Server struct {
 	home, archive string
 	host          string
 	csrf          string
+	etagSalt      string
 	accessToken   string
 	ticketMu      sync.Mutex
 	tickets       map[string]time.Time
@@ -205,6 +206,9 @@ func Start(opts Options) (*Server, error) {
 	token := make([]byte, 32)
 	_, _ = rand.Read(token)
 	s.csrf = hex.EncodeToString(token)
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	s.etagSalt = hex.EncodeToString(salt)
 	s.tickets = map[string]time.Time{}
 	s.accessToken = opts.AccessToken
 	if s.accessToken == "" {
@@ -803,14 +807,16 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if cards {
-			writeCompressedJSON(w, r, cardList(found, bad, fingerprint, r.URL.Query().Get("limit")))
+			data := encodeJSON(cardList(found, bad, fingerprint, r.URL.Query().Get("limit")))
+			writeJSONConditional(w, r, weakETag(data), data)
 			return
 		}
 		out := []summary{}
 		for _, p := range found {
 			out = append(out, p.summary())
 		}
-		writeJSON(w, 200, map[string]any{"plans": out, "malformed": bad, "sequence": seq, "fingerprint": fingerprint})
+		data := encodeJSON(map[string]any{"plans": out, "malformed": bad, "sequence": seq, "fingerprint": fingerprint})
+		writeJSONConditional(w, r, weakETag(data), data)
 		return
 	}
 
@@ -907,8 +913,9 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, conten
 		return
 	}
 	if name == "plan.html" && os.Getenv("PLAN_WEBMCP_PREVIEW") == "1" {
-		// Opt-in WebMCP preview marker read by webmcp.js; off unless explicitly enabled.
+		// Opt-in WebMCP preview marker and script; off unless explicitly enabled.
 		data = bytes.Replace(data, []byte(`data-dashboard-environment="local"`), []byte(`data-dashboard-environment="local" data-webmcp="preview"`), 1)
+		data = bytes.Replace(data, []byte(`</body>`), []byte("  <script type=\"module\" src=\"/webmcp.js\"></script>\n</body>"), 1)
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType)
@@ -921,8 +928,7 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, conten
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 		h.Set("X-Frame-Options", "DENY")
 	}
-	sum := sha256.Sum256(data)
-	etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	etag := weakETag(data)
 	h.Set("ETag", etag)
 	if contentType != "image/png" {
 		h.Set("Vary", "Accept-Encoding")
@@ -932,6 +938,7 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, conten
 		return
 	}
 	if contentType == "image/png" {
+		h.Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(200)
 		_, _ = w.Write(data)
 		return
@@ -1009,12 +1016,26 @@ func (s *Server) serveDetail(w http.ResponseWriter, r *http.Request, id string, 
 		writeJSON(w, 200, map[string]string{"id": p.ID, "revision": p.revision})
 		return
 	}
+	format := "md"
+	var renderCap string
+	if p.Format == "mdx" {
+		format = "mdx"
+		renderCap = "mdx"
+	} else {
+		renderCap = "pandoc:" + strconv.FormatBool(s.pandocAvailable())
+	}
+	// Detail ETag intentionally excludes global `sequence` (unrelated plan edits
+	// do not change this plan) and includes per-process `etagSalt` so a server
+	// restart or upgrade never validates stale rendered HTML.
+	etag := weakETag([]byte(s.etagSalt), []byte(p.revision), []byte(format), []byte(strconv.FormatBool(p.isArchived)), []byte(p.filePath), []byte(renderCap))
+	if matchesETag(r, etag) {
+		writeNotModifiedJSON(w, etag)
+		return
+	}
 	var html any
 	renderState := "unavailable"
-	format := "md"
 	if p.Format == "mdx" {
 		// MDX renders in-process: parsed, never evaluated, and no Pandoc.
-		format = "mdx"
 		if out, ok := s.mdx.render(p.revision, p.body); ok {
 			html, renderState = out, "rendered"
 		} else {
@@ -1027,12 +1048,17 @@ func (s *Server) serveDetail(w http.ResponseWriter, r *http.Request, id string, 
 			renderState = "failed"
 		}
 	}
-	writeCompressedJSON(w, r, map[string]any{
+	if renderState == "failed" {
+		// Do not emit an ETag for a transient render timeout/failure so the next poll retries.
+		etag = ""
+	}
+	data := encodeJSON(map[string]any{
 		"id": p.ID, "title": p.Title, "status": p.Status, "created": p.Created, "updated": p.Updated,
 		"tags": p.Tags, "revision": p.revision, "format": format, "body": p.body, "html": html, "renderState": renderState,
 		"comments": plans.Comments(p.body),
 		"filePath": p.filePath, "source": p.Source, "url": planURL(p.ID), "isArchived": p.isArchived, "sequence": seq,
 	})
+	writeJSONConditional(w, r, etag, data)
 }
 
 func (s *Server) setStatus(w http.ResponseWriter, r *http.Request, id string) {

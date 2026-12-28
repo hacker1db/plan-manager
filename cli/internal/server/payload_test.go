@@ -76,6 +76,15 @@ func TestCardsViewLimitsPlansButCountsAll(t *testing.T) {
 	if stale := get("view=cards&limit=1&known=old"); stale.Unchanged || len(stale.Plans) != 1 {
 		t.Fatalf("stale fingerprint: %+v", stale)
 	}
+	// The cards view revalidates like the full list, and each limit is its own representation.
+	res, _ := ts.raw("/api/plans?view=cards&limit=1", nil)
+	tag := map[string]string{"If-None-Match": res.Header.Get("ETag")}
+	if again, body := ts.raw("/api/plans?view=cards&limit=1", tag); again.StatusCode != 304 || len(body) != 0 {
+		t.Fatalf("cards revalidation: %d, %d bytes", again.StatusCode, len(body))
+	}
+	if other, _ := ts.raw("/api/plans?view=cards", tag); other.StatusCode != 200 {
+		t.Fatalf("cards with another limit: %d", other.StatusCode)
+	}
 	// Other clients keep the full shape and ignore the dashboard's parameters.
 	if full := get("limit=1&known=" + first.Fingerprint); len(full.Plans) != 3 || full.Plans[0]["revision"] == nil || full.Plans[0]["url"] == nil {
 		t.Fatalf("full list: %+v", full)
