@@ -3,6 +3,7 @@ package remote
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -649,19 +650,65 @@ func (p PushPayload) Normalized() PushPayload {
 	return p
 }
 
-// Push uploads one plan version.
-func Push(site Site, token string, p PushPayload) (PushResult, error) {
-	p = p.Normalized()
-	body, _ := json.Marshal(p)
-	req, _ := http.NewRequest(http.MethodPut, site.URL+"/api/v1/plans/"+url.PathEscape(p.ID)+"/versions", bytes.NewReader(body))
+const minPushGzipBytes = 256
+
+func gzipBytes(data []byte) ([]byte, bool) {
+	if len(data) < minPushGzipBytes {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(data); err != nil {
+		return nil, false
+	}
+	if err := gw.Close(); err != nil || buf.Len() >= len(data) {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+func sendPush(endpoint, token string, body []byte, compressed bool) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodPut, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	res, err := httpClient.Do(req)
+	if compressed {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	return httpClient.Do(req)
+}
+
+func marshalPushJSON(p PushPayload) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(p); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
+// Push uploads one plan version.
+func Push(site Site, token string, p PushPayload) (PushResult, error) {
+	p = p.Normalized()
+	rawBody, err := marshalPushJSON(p)
 	if err != nil {
 		return PushResult{}, err
 	}
-	defer res.Body.Close()
+	endpoint := site.URL + "/api/v1/plans/" + url.PathEscape(p.ID) + "/versions"
+	wireBody := rawBody
+	compressed := false
+	if gz, ok := gzipBytes(rawBody); ok {
+		wireBody = gz
+		compressed = true
+	}
+	res, err := sendPush(endpoint, token, wireBody, compressed)
+	if err != nil {
+		return PushResult{}, err
+	}
 	var rb struct {
 		Error           string `json:"error"`
 		CurrentRevision string `json:"currentRevision"`
@@ -671,7 +718,27 @@ func Push(site Site, token string, p PushPayload) (PushResult, error) {
 		} `json:"plan"`
 	}
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	res.Body.Close()
 	_ = json.Unmarshal(data, &rb)
+
+	// Compatibility fallback if an older deployment does not decode Content-Encoding: gzip.
+	if compressed && (res.StatusCode == http.StatusUnsupportedMediaType || (res.StatusCode == http.StatusBadRequest && rb.Error == "Invalid JSON")) {
+		res, err = sendPush(endpoint, token, rawBody, false)
+		if err != nil {
+			return PushResult{}, err
+		}
+		rb = struct {
+			Error           string `json:"error"`
+			CurrentRevision string `json:"currentRevision"`
+			URL             string `json:"url"`
+			Plan            struct {
+				Revision string `json:"revision"`
+			} `json:"plan"`
+		}{}
+		data, _ = io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		res.Body.Close()
+		_ = json.Unmarshal(data, &rb)
+	}
 	if res.StatusCode == http.StatusConflict {
 		cur := rb.CurrentRevision
 		if cur == "" {

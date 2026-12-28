@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -469,5 +470,199 @@ func TestPinsAreScopedPerSite(t *testing.T) {
 	}
 	if err := checkPin(a, oauthConfig{IssuerURL: "https://issuer-a.example", ClientID: "client_a"}); err != nil {
 		t.Fatalf("pin overwritten: %v", err)
+	}
+}
+
+func TestPushCompressesLargePayloadWithGzip(t *testing.T) {
+	var encoding string
+	var wireLen int
+	var sent PushPayload
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encoding = r.Header.Get("Content-Encoding")
+		raw, _ := io.ReadAll(r.Body)
+		wireLen = len(raw)
+		if encoding == "gzip" {
+			gr, err := gzip.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Errorf("gzip.NewReader: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer gr.Close()
+			raw, err = io.ReadAll(gr)
+			if err != nil {
+				t.Errorf("gunzip: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			t.Errorf("unmarshal: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"version":1,"plan":{"revision":"` + sent.Revision + `"},"url":"/plans/plan-gz"}`))
+	}))
+	defer srv.Close()
+	previousClient := httpClient
+	httpClient = srv.Client()
+	t.Cleanup(func() { httpClient = previousClient })
+
+	markdown := "---\nid: plan-gz\ntitle: Big plan\n---\n\n" + strings.Repeat("- [ ] Repeated task item for compression test\n", 40)
+	result, err := Push(Site{URL: srv.URL}, "pm_example_secret", PushPayload{ID: "plan-gz", Title: "Big plan", Markdown: markdown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encoding != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", encoding)
+	}
+	if wireLen >= len(markdown)/2 {
+		t.Fatalf("expected >50%% wire compression: wireLen=%d markdownLen=%d", wireLen, len(markdown))
+	}
+	sum := sha256.Sum256([]byte(markdown))
+	if want := hex.EncodeToString(sum[:]); sent.Revision != want || result.Revision != want || sent.Markdown != markdown {
+		t.Fatalf("decoded payload mismatch: rev=%q want=%q", sent.Revision, want)
+	}
+}
+
+func TestPushFallsBackToUncompressedOnLegacyServer(t *testing.T) {
+	var attempts []string
+	var sent PushPayload
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enc := r.Header.Get("Content-Encoding")
+		attempts = append(attempts, enc)
+		raw, _ := io.ReadAll(r.Body)
+		if enc == "gzip" {
+			// Legacy server calls request.json() on gzipped bytes -> 400 Invalid JSON.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"Invalid JSON"}`))
+			return
+		}
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			t.Errorf("fallback payload not valid JSON: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"version":1,"plan":{"revision":"` + sent.Revision + `"},"url":"/plans/plan-legacy"}`))
+	}))
+	defer srv.Close()
+	previousClient := httpClient
+	httpClient = srv.Client()
+	t.Cleanup(func() { httpClient = previousClient })
+
+	markdown := "---\nid: plan-legacy\ntitle: Legacy\n---\n\n" + strings.Repeat("Repeated body line.\n", 40)
+	if _, err := Push(Site{URL: srv.URL}, "pm_example_secret", PushPayload{ID: "plan-legacy", Title: "Legacy", Markdown: markdown}); err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 2 || attempts[0] != "gzip" || attempts[1] != "" {
+		t.Fatalf("attempts = %v, want [gzip \"\"]", attempts)
+	}
+	if sent.Markdown != markdown {
+		t.Fatal("fallback did not deliver full markdown")
+	}
+}
+
+func TestPushFallbackEdgeCasesAndSmallPayloadUncompressed(t *testing.T) {
+	// 1. Small payload (<256 B) is sent uncompressed.
+	t.Run("small payload uncompressed", func(t *testing.T) {
+		var encoding string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			encoding = r.Header.Get("Content-Encoding")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"version":1,"plan":{"revision":"abc"},"url":"/plans/p1"}`))
+		}))
+		defer srv.Close()
+		prev := httpClient
+		httpClient = srv.Client()
+		t.Cleanup(func() { httpClient = prev })
+		if _, err := Push(Site{URL: srv.URL}, "tok", PushPayload{ID: "p1", Markdown: "# Hi\n"}); err != nil {
+			t.Fatal(err)
+		}
+		if encoding != "" {
+			t.Fatalf("small payload encoding = %q, want empty", encoding)
+		}
+	})
+
+	bigMarkdown := "---\nid: plan-edge\ntitle: Edge\n---\n\n" + strings.Repeat("Repeated line for gzip.\n", 40)
+
+	// 2. 415 Unsupported Media Type triggers one uncompressed retry.
+	t.Run("415 fallback succeeds", func(t *testing.T) {
+		var attempts []string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			enc := r.Header.Get("Content-Encoding")
+			attempts = append(attempts, enc)
+			if enc == "gzip" {
+				w.WriteHeader(http.StatusUnsupportedMediaType)
+				_, _ = w.Write([]byte(`{"error":"Unsupported Content-Encoding"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"version":1,"plan":{"revision":"abc"},"url":"/plans/plan-edge"}`))
+		}))
+		defer srv.Close()
+		prev := httpClient
+		httpClient = srv.Client()
+		t.Cleanup(func() { httpClient = prev })
+		if _, err := Push(Site{URL: srv.URL}, "tok", PushPayload{ID: "plan-edge", Title: "Edge", Markdown: bigMarkdown}); err != nil {
+			t.Fatal(err)
+		}
+		if len(attempts) != 2 || attempts[0] != "gzip" || attempts[1] != "" {
+			t.Fatalf("attempts = %v, want [gzip \"\"]", attempts)
+		}
+	})
+
+	// 3. Exactly two attempts when the uncompressed retry also fails.
+	t.Run("max two attempts when retry fails", func(t *testing.T) {
+		attempts := 0
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"Invalid JSON"}`))
+		}))
+		defer srv.Close()
+		prev := httpClient
+		httpClient = srv.Client()
+		t.Cleanup(func() { httpClient = prev })
+		if _, err := Push(Site{URL: srv.URL}, "tok", PushPayload{ID: "plan-edge", Title: "Edge", Markdown: bigMarkdown}); err == nil {
+			t.Fatal("expected error")
+		}
+		if attempts != 2 {
+			t.Fatalf("attempts = %d, want 2", attempts)
+		}
+	})
+
+	// 4. Other 400s, 409 Conflict, and 413 Payload Too Large do NOT retry.
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"400 validation", http.StatusBadRequest, `{"error":"Invalid plan status"}`},
+		{"409 conflict", http.StatusConflict, `{"error":"Revision conflict","currentRevision":"abc"}`},
+		{"413 too large", http.StatusRequestEntityTooLarge, `{"error":"Request body too large"}`},
+	} {
+		t.Run("no retry on "+tc.name, func(t *testing.T) {
+			attempts := 0
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			prev := httpClient
+			httpClient = srv.Client()
+			t.Cleanup(func() { httpClient = prev })
+			if _, err := Push(Site{URL: srv.URL}, "tok", PushPayload{ID: "plan-edge", Title: "Edge", Markdown: bigMarkdown}); err == nil {
+				t.Fatal("expected error")
+			}
+			if attempts != 1 {
+				t.Fatalf("attempts = %d, want 1", attempts)
+			}
+		})
 	}
 }
