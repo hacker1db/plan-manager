@@ -6,9 +6,7 @@ import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { getCliOAuthConfiguration, getHostedEnvironment, HostedConfigurationError } from "../../src/lib/server/env"
 import { root } from "./vite-ssr"
-// @ts-expect-error plain ESM build script without type declarations
 import * as contractLib from "../../scripts/env-contract.mjs"
-// @ts-expect-error plain ESM build script without type declarations
 import { generatedFiles, staleFiles } from "../../scripts/generate-env-contract.mjs"
 
 const { EXPOSURES, GROUPS, SENSITIVITIES, STORAGE_RANK, STORES, TARGETS, VALIDATOR_IDS, fixtureEnvironment, loadContract, missingOrInvalid, requiredNames, validateContract, vercelVariables } = contractLib
@@ -113,7 +111,7 @@ test("generated files are current and generation is deterministic", () => {
   const first = generatedFiles(contract)
   assert.deepEqual(generatedFiles(clone()), first)
   for (const [path, content] of first) assert.equal(readFileSync(resolve(root, path), "utf8"), content, `${path} is stale; run pnpm contract:generate`)
-  assert.deepEqual(first.map(([path]: [string]) => path), ["src/lib/server/env.contract.ts", "src/env.ts", ".env.example", "docs/hosting.md"])
+  assert.deepEqual(first.map(([path]: string[]) => path), ["src/lib/server/env.contract.ts", "src/env.ts", ".env.example", "docs/hosting.md"])
 })
 
 test("contract:check reports exactly the stale generated files", () => {
