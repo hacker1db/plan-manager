@@ -709,6 +709,9 @@ test('dashboard assets provide responsive actions and same-route refresh logic',
 
   const css = await fetch(`${base}/style.css`).then(response => response.text())
   assert.match(css, /@media \(max-width: 720px\)/)
-  assert.match(css, /data-plan-task/)
-  assert.doesNotMatch(`${index.body}${planPage}${css}`, /https?:\/\/(?:fonts|cdn)\./i)
+  const planCss = await fetch(`${base}/plan.css`).then(response => response.text())
+  assert.match(planPage, /href="\/plan\.css"[\s\S]*href="\/editor\.css"/)
+  assert.match(planCss, /data-plan-task/)
+  assert.equal((await fetch(`${base}/editor.css`)).status, 200)
+  assert.doesNotMatch(`${index.body}${planPage}${css}${planCss}`, /https?:\/\/(?:fonts|cdn)\./i)
 })

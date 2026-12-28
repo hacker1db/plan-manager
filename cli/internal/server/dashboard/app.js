@@ -1,12 +1,21 @@
+// The default view loads only the newest plans, with counts and tags for the whole library.
+// The rest are fetched once, when a filter, a tag, or "Show all" needs them.
+const FIRST_PAGE = 24
+
 const state = {
   plans: [],
+  counts: { all: 0, active: 0, completed: 0, archived: 0 },
+  tags: [],
+  showAll: false,
+  loaded: null,
+  requested: 0,
+  applied: 0,
   status: 'all',
   tag: null,
   query: '',
   csrfToken: null,
   fingerprint: null,
   etag: null,
-  etagQuery: null,
   searchTimer: null,
 }
 const hosted = document.documentElement.dataset.dashboardEnvironment === 'hosted'
@@ -83,14 +92,7 @@ function filteredPlans() {
 }
 
 function updateCounts() {
-  const counts = {
-    all: state.plans.length,
-    active: 0,
-    completed: 0,
-    archived: 0,
-  }
-  for (const plan of state.plans) counts[plan.status] += 1
-  for (const [name, count] of Object.entries(counts)) {
+  for (const [name, count] of Object.entries(state.counts)) {
     // Counts appear twice: the rail filters and the hero metadata strip.
     for (const element of document.querySelectorAll(`[data-count="${name}"]`)) {
       element.textContent = count
@@ -99,13 +101,12 @@ function updateCounts() {
 }
 
 function renderTags() {
-  const tags = [...new Set(state.plans.flatMap(plan => plan.tags))].sort()
-  if (state.tag && !tags.includes(state.tag)) state.tag = null
+  const tags = state.tags
   tagListElement.replaceChildren()
   for (const tag of tags) {
     const element = button(tag, () => {
       state.tag = state.tag === tag ? null : tag
-      render()
+      applyFilter()
     }, `tag-btn${state.tag === tag ? ' active' : ''}`)
     element.setAttribute('aria-pressed', String(state.tag === tag))
     tagListElement.append(element)
@@ -179,7 +180,7 @@ function planCard(plan, index) {
   article.append(marker)
 
   const link = document.createElement('a')
-  link.href = plan.url
+  link.href = `/plans/${encodeURIComponent(plan.id)}`
   const title = document.createElement('h3')
   title.className = 'plan-title'
   title.textContent = plan.title
@@ -191,10 +192,9 @@ function planCard(plan, index) {
   metadata.append(statusBadge(plan.status))
   const date = document.createElement('time')
   date.className = 'plan-date'
-  // Local summaries carry `touched` (includes edits made outside plan-manager).
-  const touched = plan.touched ?? plan.updated
-  date.dateTime = touched
-  date.textContent = new Date(touched).toLocaleString()
+  // The local server's `updated` includes edits made outside plan-manager.
+  date.dateTime = plan.updated
+  date.textContent = new Date(plan.updated).toLocaleString()
   date.title = 'Last touched'
   metadata.append(date)
   for (const tag of plan.tags) {
@@ -230,6 +230,46 @@ function planCard(plan, index) {
   return article
 }
 
+function complete() {
+  return state.plans.length === state.counts.all
+}
+
+function filtered() {
+  return state.status !== 'all' || Boolean(state.tag)
+}
+
+// Filters and tags apply to the whole library, so load the rest of it first.
+async function applyFilter() {
+  if (filtered()) state.showAll = true
+  render()
+  if (filtered() && !complete()) await showAll()
+}
+
+async function showAll() {
+  state.showAll = true
+  try {
+    await loadPlans()
+  } catch (requestError) {
+    toast(requestError.message, 'error')
+    if (complete() || !filtered()) return
+    summaryElement.textContent = ''
+    const failure = emptyState('Plans could not be loaded', requestError.message)
+    failure.append(button('Try again', applyFilter))
+    listElement.replaceChildren(failure)
+  }
+}
+
+function emptyState(title, message) {
+  const element = document.createElement('div')
+  element.className = 'empty-state'
+  const heading = document.createElement('h3')
+  heading.textContent = title
+  const text = document.createElement('p')
+  text.textContent = message
+  element.append(heading, text)
+  return element
+}
+
 function render() {
   updateCounts()
   renderTags()
@@ -239,60 +279,74 @@ function render() {
     element.setAttribute('aria-pressed', String(selected))
   }
   const plans = filteredPlans()
+  const partial = !complete()
+  if (partial && filtered()) {
+    // Matching plans may not be loaded yet; never show a partial result as the whole answer.
+    const loading = document.createElement('p')
+    loading.className = 'loading'
+    loading.textContent = 'Loading plans…'
+    summaryElement.textContent = ''
+    listElement.replaceChildren(loading)
+    return
+  }
+  const total = partial ? state.counts.all : plans.length
   const scope = [
     state.status === 'all' ? null : state.status,
     state.tag ? `tagged ${state.tag}` : null,
     state.query ? `matching “${state.query}”` : null,
   ].filter(Boolean).join(', ')
-  summaryElement.textContent = `${plans.length} ${plans.length === 1 ? 'plan' : 'plans'}${scope ? ` · ${scope}` : ''}`
+  summaryElement.textContent = `${total} ${total === 1 ? 'plan' : 'plans'}${scope ? ` · ${scope}` : ''}`
   listElement.replaceChildren()
   if (plans.length === 0) {
-    const empty = document.createElement('div')
-    empty.className = 'empty-state'
-    const heading = document.createElement('h3')
-    heading.textContent = 'No plans found'
-    const text = document.createElement('p')
-    text.textContent = 'Try another search or filter.'
-    empty.append(heading, text)
-    listElement.append(empty)
+    listElement.append(emptyState('No plans found', 'Try another search or filter.'))
     return
   }
   listElement.append(...plans.map((plan, index) => planCard(plan, index)))
+  if (partial) listElement.append(button(`Show all ${total} plans`, showAll, 'btn show-all'))
 }
 
-async function loadPlans() {
+// The server answers without a plan list when nothing has changed since the last load of the
+// same view: a 304 for its ETag or, with `refresh` and no ETag, `unchanged` for its fingerprint.
+async function loadPlans({ refresh = false } = {}) {
   const query = state.query
-  if (document.hidden && state.etag !== null && state.etagQuery === query) return
-  const pathname = query ? `/api/plans?q=${encodeURIComponent(query)}` : '/api/plans'
-  const ifNoneMatch = state.etagQuery === query ? state.etag : null
-  const result = await requestConditional(pathname, ifNoneMatch)
-  if (query !== state.query) return
-  if (result.notModified) {
-    state.etag = result.etag
-    return
-  }
+  const params = new URLSearchParams({ view: 'cards' })
+  if (query) params.set('q', query)
+  else if (!state.showAll) params.set('limit', FIRST_PAGE)
+  const view = params.toString()
+  const etag = state.loaded === view ? state.etag : null
+  if (document.hidden && etag) return
+  if (refresh && !etag && state.loaded === view && state.fingerprint) params.set('known', state.fingerprint)
+  const sequence = ++state.requested
+  const result = await requestConditional(`/api/plans?${params}`, etag)
+  // Responses can arrive out of order; an older one must not replace a newer one.
+  if (sequence < state.applied || query !== state.query) return
+  state.applied = sequence
+  if (result.notModified || result.value.unchanged) return
   const value = result.value
+  state.loaded = view
   state.etag = result.etag
-  state.etagQuery = query
   state.plans = value.plans
+  state.counts = value.counts
+  state.tags = value.tags
+  if (state.tag && !state.tags.includes(state.tag)) state.tag = null
   state.fingerprint = value.fingerprint
   warningElement.hidden = value.malformed.length === 0
   warningElement.textContent = value.malformed.length === 1
     ? 'One malformed Markdown file was skipped.'
     : `${value.malformed.length} malformed Markdown files were skipped.`
   render()
-  if (hosted) {
-    for (const footer of document.querySelectorAll('footer span:last-child')) {
-      footer.textContent = 'Private · Owner access'
-    }
-  }
+}
+
+function refreshPlans() {
+  // The local fingerprint trails the disk by a moment, so there a refresh reads the plans again.
+  if (document.visibilityState === 'visible') loadPlans({ refresh: hosted }).catch(() => {})
 }
 
 function connectEvents() {
   if (hosted) {
     liveDot.classList.remove('disconnected')
     liveLabel.textContent = 'Checking for updates'
-    setInterval(() => loadPlans().catch(() => {}), 15000)
+    setInterval(refreshPlans, 15000)
     return
   }
   const events = new EventSource('/_events')
@@ -321,7 +375,7 @@ function connectEvents() {
 for (const element of document.querySelectorAll('[data-status]')) {
   element.addEventListener('click', () => {
     state.status = element.dataset.status
-    render()
+    applyFilter()
   })
 }
 
@@ -338,9 +392,7 @@ filterToggle.addEventListener('click', () => {
   filterToggle.setAttribute('aria-expanded', String(open))
 })
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') loadPlans().catch(() => {})
-})
+document.addEventListener('visibilitychange', refreshPlans)
 
 async function start() {
   try {
@@ -351,14 +403,7 @@ async function start() {
     await loadPlans()
     connectEvents()
   } catch (requestError) {
-    const failure = document.createElement('div')
-    failure.className = 'empty-state'
-    const heading = document.createElement('h3')
-    heading.textContent = 'Library unavailable'
-    const text = document.createElement('p')
-    text.textContent = requestError.message
-    failure.append(heading, text)
-    listElement.replaceChildren(failure)
+    listElement.replaceChildren(emptyState('Library unavailable', requestError.message))
     toast(requestError.message, 'error')
   }
 }

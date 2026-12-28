@@ -2,8 +2,8 @@
 // SvelteKit's `csp` option, which adds a per-request nonce for its own inline hydration script.
 // Keywords are written without quotes; SvelteKit quotes them when it builds the header.
 //
-// - script-src 'self' (no 'strict-dynamic'): SharedDashboard.svelte injects <script src="/app.js">
-//   and <script src="/plan.js"> at runtime without a nonce, so same-origin loading must stay valid.
+// - script-src 'self' (no 'strict-dynamic'): SharedDashboard.svelte loads same-origin scripts
+//   (/_app/*.js) without a nonce, and those import hashed chunks.
 // - style-src 'self': all app CSS ships as files; table alignment uses classes (src/lib/mdx/align.ts).
 //   style-src-elem/style-src-attr also allow inline styles because Mermaid (and d3) build each
 //   diagram in a temporary in-page SVG with a per-diagram <style> element and style attributes;

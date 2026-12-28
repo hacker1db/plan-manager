@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { jsonResponse, notFound, PRIVATE_NO_STORE, publicPlan } from "./api.ts"
+import { planCards } from "../hosted/cards.ts"
 import { searchPlans } from "./plan-search.ts"
 import type { HostedPlan } from "../hosted/types.ts"
 
@@ -42,9 +43,13 @@ export async function conditionalPlanList(
   const fingerprint = createHash("sha256").update(plans.map(plan => `${plan.id}:${plan.revision}`).join("\n")).digest("hex")
   const query = url.searchParams.get("q")?.trim().toLowerCase().slice(0, 256) ?? ""
   const stateHash = plans.map(plan => `${plan.id}:${plan.revision}:${plan.status}:${plan.updated}`).join("\n")
-  const etag = weakETag("plans", stateHash, query)
+  const cards = url.searchParams.get("view") === "cards"
+  const limit = url.searchParams.get("limit")
+  const etag = cards ? weakETag("cards", stateHash, query, limit ?? "") : weakETag("plans", stateHash, query)
   if (etagMatches(request.headers.get("if-none-match"), etag)) return notModified(etag)
+  if (cards && url.searchParams.get("known") === fingerprint) return jsonResponse({ unchanged: true, fingerprint }, { headers: PRIVATE_NO_STORE })
   const matches = await searchPlans(plans, url, store.readMarkdown)
+  if (cards) return jsonResponse({ ...planCards(matches, limit), malformed: [], fingerprint }, { headers: { ...PRIVATE_NO_STORE, ETag: etag } })
   return jsonResponse({
     plans: matches.map(plan => ({ ...publicPlan(plan), url: `/plans/${encodeURIComponent(plan.id)}`, isArchived: plan.status === "archived" })),
     malformed: [],
@@ -59,6 +64,8 @@ export async function conditionalPlanDetail(
 ): Promise<Response> {
   const plan = await store.findPlan(id)
   if (!plan) return notFound()
+  // The plan page's change check: no Markdown, so no Blob read.
+  if (new URL(request.url).searchParams.get("view") === "revision") return jsonResponse({ id: plan.id, revision: plan.revision }, { headers: PRIVATE_NO_STORE })
   const etag = `W/"${plan.revision}"`
   // Short-circuit before fetching the Markdown blob when the client already holds this revision.
   if (etagMatches(request.headers.get("if-none-match"), etag)) return notModified(etag)
