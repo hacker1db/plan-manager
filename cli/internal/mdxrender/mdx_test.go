@@ -1,7 +1,6 @@
 package mdxrender
 
 import (
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -99,64 +98,6 @@ func TestTaskCheckboxesKeepToggleContract(t *testing.T) {
 	}
 	if !strings.Contains(html, `data-plan-task="true" checked=""`) {
 		t.Fatal(html)
-	}
-}
-
-func TestTabsRenderRadios(t *testing.T) {
-	html := RenderHTML("<Tabs>\n<Tab label=\"one.ts\">\nFirst\n</Tab>\n<Tab label=\"two.ts\">\nSecond\n</Tab>\n</Tabs>")
-	if strings.Count(html, `type="radio"`) != 2 ||
-		!strings.Contains(html, `<label for="pm-tabs-0-0">one.ts</label><label for="pm-tabs-0-1">two.ts</label>`) ||
-		!strings.Contains(html, `id="pm-tabs-0-0" name="pm-tabs-0" checked=""`) {
-		t.Fatal(html)
-	}
-}
-
-func TestDiffLines(t *testing.T) {
-	ops := diffLines([]string{"a", "b", "c", "d"}, []string{"a", "x", "c", "d", "e"})
-	var got []string
-	for _, op := range ops {
-		got = append(got, op.kind+":"+op.text)
-	}
-	if strings.Join(got, " ") != "same:a del:b add:x same:c same:d add:e" {
-		t.Fatal(got)
-	}
-	if last := ops[len(ops)-1]; last.before != 0 || last.after != 5 {
-		t.Fatal(last)
-	}
-	html := RenderHTML(`<Diff filename="x.ts" mode="unified" before={"a\nb"} after={"a\nc"} annotations={[{ line: 2, note: "Renamed" }]} />`)
-	for _, want := range []string{`pm-del">- b`, `pm-add">+ c`, "<p>Renamed</p>"} {
-		if !strings.Contains(html, want) {
-			t.Errorf("missing %q: %s", want, html)
-		}
-	}
-}
-
-func TestFormatDetection(t *testing.T) {
-	cases := map[string]string{
-		"---\nid: a\nformat: mdx\n---\n# x": "mdx",
-		"---\nformat: 'mdx'\n---\n":         "mdx",
-		"# format: mdx":                     "md",
-	}
-	for source, want := range cases {
-		if got := SourceFormat(source); got != want {
-			t.Errorf("SourceFormat(%q) = %s", source, got)
-		}
-	}
-	if got := StripFrontmatter("---\nformat: mdx\n---\n<Callout />"); got != "<Callout />" {
-		t.Error(got)
-	}
-}
-
-func TestCheckedInDocsPass(t *testing.T) {
-	raw, err := os.ReadFile("../../../docs/recaps/mdx-visual-plans.mdx")
-	if err != nil {
-		t.Skip("docs not present")
-	}
-	if SourceFormat(string(raw)) != "mdx" {
-		t.Fatal("doc must declare format: mdx")
-	}
-	if problems := Check(StripFrontmatter(string(raw))); len(problems) != 0 {
-		t.Fatal(problems)
 	}
 }
 

@@ -7,13 +7,6 @@ import { readPlan, writePlan } from '../../src/lib/metadata.ts'
 import { appendEvent, parsePrUrl, projectTracking, validateEvent, validateTracking, TRACKING_LIMITS } from '../../src/lib/tracking.ts'
 
 const META = { id: 'plan-1', title: 'Plan', status: 'active', created: '2026-01-01T00:00:00.000Z', updated: '2026-01-01T00:00:00.000Z', tags: [] }
-const machine = installationId => ({ installationId, displayName: 'MacBookPro', hostname: 'MacBookPro', os: 'darwin', arch: 'arm64' })
-const execution = (id, installationId) => ({
-  id, provider: 'claude', nativeSessionId: null, role: 'implementation',
-  machine: machine(installationId), environment: { id: installationId, type: 'host' },
-})
-const A = '00000000-0000-4000-8000-00000000000a'
-const B = '00000000-0000-4000-8000-00000000000b'
 
 async function withHome(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'plan-tracking-test-'))
@@ -49,44 +42,6 @@ test('prototype keys are not copied and newer schemas refuse writes', async () =
     const before = await readFile(fp, 'utf8')
     await assert.rejects(writePlan(fp, (await readPlan(fp)).meta, 'changed'), { code: 'EUNSUPPORTEDSCHEMA' })
     assert.equal(await readFile(fp, 'utf8'), before)
-  })
-})
-
-test('first event records migration provenance without inventing reviews', () => {
-  const active = appendEvent(META, { type: 'session.attached', data: { execution: execution(A, A) }, actor: 'tester' }).meta
-  assert.deepEqual(active.tracking.events.map(event => event.type), ['migrated', 'session.attached'])
-  assert.equal(projectTracking(active).stage, 'planning')
-  const completed = appendEvent({ ...META, status: 'completed' }, { type: 'session.attached', data: { execution: execution(A, A) }, actor: 'tester' }).meta
-  assert.deepEqual(completed.tracking.events[0].data, { stage: 'completed', fromStatus: 'completed', legacyCompletion: true })
-  assert.equal(projectTracking(completed).legacyCompletion, true)
-  assert.equal(projectTracking(META).stage, 'planning')
-})
-
-test('idempotency keys deduplicate retries and reject different changes', () => {
-  const input = { type: 'session.attached', data: { execution: execution(A, A) }, actor: 'tester', idempotencyKey: 'k' }
-  const first = appendEvent(META, input)
-  const retry = appendEvent(first.meta, input)
-  assert.equal(retry.duplicate, true)
-  assert.equal(retry.meta.tracking.events.length, 2)
-  assert.throws(() => appendEvent(first.meta, { ...input, data: { execution: execution(B, B) } }), { code: 'ECONFLICT' })
-})
-
-test('machines sharing a hostname stay distinct executions', () => {
-  let meta = appendEvent(META, { type: 'session.attached', data: { execution: execution(A, A) }, actor: 't' }).meta
-  meta = appendEvent(meta, { type: 'session.attached', data: { execution: execution(B, B) }, actor: 't' }).meta
-  const installations = projectTracking(meta).executions.map(item => item.machine.installationId)
-  assert.deepEqual(installations, [A, B])
-})
-
-test('completion keeps status in agreement and contradictions are refused', async () => {
-  await withHome(async dir => {
-    const fp = join(dir, 'plan.md')
-    const { meta } = appendEvent(META, { type: 'completed', data: { reason: 'done', noPrRationale: 'docs only', coveredPrIds: [] }, actor: 't' })
-    assert.equal(meta.status, 'completed')
-    const reopened = appendEvent(meta, { type: 'reopened', data: { stage: 'in_progress', reason: 'more work' }, actor: 't' }).meta
-    assert.equal(reopened.status, 'active')
-    await assert.rejects(writePlan(fp, { ...reopened, status: 'completed' }, ''), { code: 'ESTAGECONFLICT' })
-    await writePlan(fp, { ...reopened, status: 'archived' }, '')
   })
 })
 

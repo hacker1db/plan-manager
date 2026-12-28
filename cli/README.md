@@ -122,6 +122,6 @@ go generate ./...        # refreshes the embedded dashboard from ../src/dashboar
 
 The Go write lock retains the `proper-lockfile` on-disk protocol for compatibility with existing plan libraries. The TypeScript CLI and local server have been removed.
 
-The contract harness (`cli/scripts/contracts.sh`) runs every contract suite against the Go binary with no skipped cases, including tracking, reviews, and MDX.
+The contract harness (`cli/scripts/contracts.sh`) runs every contract suite against the Go binary with no skipped cases. Tracking, reviews, and MDX commands are covered by `internal/cmd/cli_test.go`, which runs the built binary.
 
 MDX lives in two packages. `internal/mdx` validates sources for `plan check` and prints the catalog for `plan blocks`; `internal/mdxrender` parses and renders `.mdx` plans to inert HTML for the dashboard (never evaluated, no Pandoc). Both keep a block registry; a test fails if they differ. The renderer's golden files are generated from the hosted app's `src/lib/mdx` with `TSX_TSCONFIG_PATH=tsconfig.tests.json node --import tsx cli/internal/mdxrender/testdata/generate.mjs`.

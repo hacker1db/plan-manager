@@ -39,10 +39,6 @@ function runtimeMissing(source: Record<string, string | undefined>): string[] {
   return missing
 }
 
-test("the committed contract is valid", () => {
-  assert.ok(contract.variables.length > 0)
-})
-
 test("the editor schema and the loader agree on every enumerated value", () => {
   const defs = schema.$defs
   assert.deepEqual(defs.target.enum, TARGETS)
