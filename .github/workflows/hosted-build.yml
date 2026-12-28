@@ -25,13 +25,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.x
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Hosted environment guard and contract tests
-        run: node --import tsx --test test/hosted/build-env.test.ts
+          package-manager-cache: false
+      - name: Install dependencies and run hosted env guard tests
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          test_log="$RUNNER_TEMP/build-env-test.log"
+          node --test test/hosted/build-env.test.ts >"$test_log" 2>&1 &
+          test_pid=$!
+          trap 'wait "$test_pid" || true; cat "$test_log"' EXIT
+          # Corepack is bundled with Node 22.x (removed in Node 25+); honors packageManager in package.json.
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+          wait "$test_pid"
       - name: Production build with fixture environment
         run: node scripts/ci-production-build.mjs
