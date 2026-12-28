@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "../../../plan.css"
   import SharedDashboard from "#lib/components/SharedDashboard.svelte"
   import type { PageData } from "./$types"
 

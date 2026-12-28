@@ -4,7 +4,6 @@ package server
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -604,95 +603,6 @@ func (s *Server) pandocAvailable() bool {
 	return s.pandocOK
 }
 
-const minGzipBytes = 256
-
-func weakETag(parts ...[]byte) string {
-	h := sha256.New()
-	for i, part := range parts {
-		if i > 0 {
-			_, _ = h.Write([]byte{0})
-		}
-		_, _ = h.Write(part)
-	}
-	var sum [sha256.Size]byte
-	h.Sum(sum[:0])
-	return `W/"` + hex.EncodeToString(sum[:16]) + `"`
-}
-
-func stripWeak(tag string) string {
-	return strings.TrimPrefix(strings.TrimSpace(tag), "W/")
-}
-
-func etagMatches(header, etag string) bool {
-	if header == "" || etag == "" {
-		return false
-	}
-	target := stripWeak(etag)
-	for _, part := range strings.Split(header, ",") {
-		part = strings.TrimSpace(part)
-		if part == "*" {
-			return true
-		}
-		if stripWeak(part) == target {
-			return true
-		}
-	}
-	return false
-}
-
-func acceptsGzip(r *http.Request) bool {
-	for _, header := range r.Header.Values("Accept-Encoding") {
-		for _, item := range strings.Split(header, ",") {
-			parts := strings.Split(strings.TrimSpace(item), ";")
-			if !strings.EqualFold(strings.TrimSpace(parts[0]), "gzip") {
-				continue
-			}
-			for _, param := range parts[1:] {
-				kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
-				if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
-					if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
-						return false
-					}
-				}
-			}
-			return true
-		}
-	}
-	return false
-}
-
-func writeBytes(w http.ResponseWriter, r *http.Request, status int, data []byte, compressible bool) {
-	if compressible {
-		w.Header().Add("Vary", "Accept-Encoding")
-		if len(data) >= minGzipBytes && acceptsGzip(r) {
-			var buf bytes.Buffer
-			gw := gzip.NewWriter(&buf)
-			_, err := gw.Write(data)
-			if cerr := gw.Close(); err == nil {
-				err = cerr
-			}
-			if err == nil && buf.Len() < len(data) {
-				w.Header().Set("Content-Encoding", "gzip")
-				w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
-				w.WriteHeader(status)
-				_, _ = w.Write(buf.Bytes())
-				return
-			}
-		}
-	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(status)
-	_, _ = w.Write(data)
-}
-
-func encodeJSON(v any) []byte {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
-	return buf.Bytes()
-}
-
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -700,21 +610,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(v)
-}
-
-func writeJSONConditional(w http.ResponseWriter, r *http.Request, etag string, data []byte) {
-	h := w.Header()
-	h.Set("Content-Type", "application/json; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
-	if etag != "" {
-		h.Set("ETag", etag)
-		if etagMatches(r.Header.Get("If-None-Match"), etag) {
-			h.Add("Vary", "Accept-Encoding")
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
-	writeBytes(w, r, http.StatusOK, data, true)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
@@ -897,14 +792,28 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if !s.requireAccess(w, r) {
 			return
 		}
+		cards := r.URL.Query().Get("view") == "cards"
+		if known := r.URL.Query().Get("known"); cards && known != "" && known == fingerprint {
+			writeJSON(w, 200, map[string]any{"unchanged": true, "fingerprint": fingerprint})
+			return
+		}
 		list, bad := s.index()
 		sortByTouched(list)
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-		out := []summary{}
+		found := make([]*strictPlan, 0, len(list))
 		for _, p := range list {
 			if matches(p, q) {
-				out = append(out, p.summary())
+				found = append(found, p)
 			}
+		}
+		if cards {
+			data := encodeJSON(cardList(found, bad, fingerprint, r.URL.Query().Get("limit")))
+			writeJSONConditional(w, r, weakETag(data), data)
+			return
+		}
+		out := []summary{}
+		for _, p := range found {
+			out = append(out, p.summary())
 		}
 		data := encodeJSON(map[string]any{"plans": out, "malformed": bad, "sequence": seq, "fingerprint": fingerprint})
 		writeJSONConditional(w, r, weakETag(data), data)
@@ -968,22 +877,22 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if get && planPageRoute.MatchString(path) {
-		s.serveAsset(w, r, "plan.html", "text/html; charset=utf-8", true, true)
+		s.serveAsset(w, r, "plan.html", "text/html; charset=utf-8", true)
 		return
 	}
 	if get {
 		switch path {
 		case "/":
-			s.serveAsset(w, r, "index.html", "text/html; charset=utf-8", true, true)
+			s.serveAsset(w, r, "index.html", "text/html; charset=utf-8", true)
 			return
 		case "/icon.png":
-			s.serveAsset(w, r, "icon.png", "image/png", false, false)
+			s.serveAsset(w, r, "icon.png", "image/png", false)
 			return
-		case "/style.css":
-			s.serveAsset(w, r, "style.css", "text/css; charset=utf-8", false, true)
+		case "/style.css", "/plan.css", "/editor.css":
+			s.serveAsset(w, r, path[1:], "text/css; charset=utf-8", false)
 			return
 		case "/app.js", "/plan.js", "/webmcp.js":
-			s.serveAsset(w, r, path[1:], "application/javascript; charset=utf-8", false, true)
+			s.serveAsset(w, r, path[1:], "application/javascript; charset=utf-8", false)
 			return
 		}
 	}
@@ -997,7 +906,7 @@ func unescape(v string) string {
 	return v
 }
 
-func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType string, isHTML, compressible bool) {
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType string, html bool) {
 	data, err := dashboardFS.ReadFile("dashboard/" + name)
 	if err != nil {
 		writeError(w, 500, "internal server error")
@@ -1008,25 +917,33 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, conten
 		data = bytes.Replace(data, []byte(`data-dashboard-environment="local"`), []byte(`data-dashboard-environment="local" data-webmcp="preview"`), 1)
 		data = bytes.Replace(data, []byte(`</body>`), []byte("  <script type=\"module\" src=\"/webmcp.js\"></script>\n</body>"), 1)
 	}
-	etag := weakETag(data)
 	h := w.Header()
 	h.Set("Content-Type", contentType)
+	// Assets hold no plan data. The browser may keep them but must revalidate, so an upgraded
+	// binary is picked up at once and an unchanged asset costs a 304.
 	h.Set("Cache-Control", "no-cache")
-	h.Set("ETag", etag)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	if isHTML {
+	if html {
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 		h.Set("X-Frame-Options", "DENY")
 	}
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
-		if compressible {
-			h.Add("Vary", "Accept-Encoding")
-		}
+	etag := weakETag(data)
+	h.Set("ETag", etag)
+	if contentType != "image/png" {
+		h.Set("Vary", "Accept-Encoding")
+	}
+	if matchesETag(r, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	writeBytes(w, r, http.StatusOK, data, compressible)
+	if contentType == "image/png" {
+		h.Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(200)
+		_, _ = w.Write(data)
+		return
+	}
+	writeCompressed(w, r, data)
 }
 
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
@@ -1094,6 +1011,11 @@ func (s *Server) serveDetail(w http.ResponseWriter, r *http.Request, id string, 
 		writeError(w, 404, "plan not found")
 		return
 	}
+	if r.URL.Query().Get("view") == "revision" {
+		// The page's change check: no rendering and no plan content.
+		writeJSON(w, 200, map[string]string{"id": p.ID, "revision": p.revision})
+		return
+	}
 	format := "md"
 	var renderCap string
 	if p.Format == "mdx" {
@@ -1106,12 +1028,8 @@ func (s *Server) serveDetail(w http.ResponseWriter, r *http.Request, id string, 
 	// do not change this plan) and includes per-process `etagSalt` so a server
 	// restart or upgrade never validates stale rendered HTML.
 	etag := weakETag([]byte(s.etagSalt), []byte(p.revision), []byte(format), []byte(strconv.FormatBool(p.isArchived)), []byte(p.filePath), []byte(renderCap))
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
-		h := w.Header()
-		h.Set("Cache-Control", "no-store")
-		h.Set("ETag", etag)
-		h.Add("Vary", "Accept-Encoding")
-		w.WriteHeader(http.StatusNotModified)
+	if matchesETag(r, etag) {
+		writeNotModifiedJSON(w, etag)
 		return
 	}
 	var html any

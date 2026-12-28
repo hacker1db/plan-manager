@@ -163,6 +163,71 @@ test("conditionalPlanList returns 304 without reading blobs on query poll and in
   assert.notEqual(fourth.headers.get("etag"), etag)
 })
 
+test("the cards view revalidates per limit and prefers the ETag over a known fingerprint", async () => {
+  let plans = [makePlan(), makePlan({ id: "plan_etag_2" })]
+  const store = { async listPlans() { return plans }, async readMarkdown(): Promise<string> { throw new Error("no blob reads") } }
+  const get = (path: string, etag?: string) => {
+    const url = new URL(path, "https://plans.example")
+    return conditionalPlanList(new Request(url, { headers: etag ? { "If-None-Match": etag } : {} }), url, store)
+  }
+  const first = await get("/api/plans?view=cards&limit=1")
+  const etag = first.headers.get("etag")!
+  assert.equal((await first.json()).plans.length, 1)
+  assert.equal((await get("/api/plans?view=cards&limit=1", etag)).status, 304)
+  assert.equal((await get("/api/plans?view=cards", etag)).status, 200)
+  assert.equal((await get("/api/plans", etag)).status, 200)
+  // The ETag also covers status and updated, which the fingerprint does not.
+  plans = [makePlan({ status: "completed" }), makePlan({ id: "plan_etag_2" })]
+  const changed = await get("/api/plans?view=cards&limit=1", etag)
+  assert.equal(changed.status, 200)
+  assert.equal((await changed.json()).counts.completed, 1)
+})
+
+test("app.js revalidates the same cards view and falls back to the known fingerprint", async () => {
+  const source = await readFile(resolve(root, "src/dashboard/app.js"), "utf8")
+  const harness = `
+    const FIRST_PAGE = 24
+    let renders = 0
+    const state = { plans: [], tags: [], tag: null, showAll: false, loaded: null, requested: 0, applied: 0, query: '', fingerprint: null, etag: null }
+    const warningElement = {}
+    const document = { hidden: false }
+    function render() { renders += 1 }
+    ${source.slice(source.indexOf("async function requestConditional"), source.indexOf("async function request("))}
+    ${source.slice(source.indexOf("async function loadPlans("), source.indexOf("function refreshPlans("))}
+    ;({ state, document, loadPlans, renders: () => renders })
+  `
+  const calls: Array<{ url: string; etag?: string }> = []
+  let tag: string | null = 'W/"e1"'
+  const mod = vm.runInContext(harness, vm.createContext({
+    URLSearchParams,
+    fetch: async (url: string, init: { headers: Record<string, string> }) => {
+      const etag = init.headers["If-None-Match"]
+      calls.push({ url, etag })
+      const headers = new Headers(tag ? { ETag: tag } : {})
+      if (etag && etag === tag) return { status: 304, ok: false, headers }
+      return { status: 200, ok: true, headers, json: async () => url.includes("known=") ? { unchanged: true } : { plans: [], counts: {}, tags: [], fingerprint: "f1", malformed: [] } }
+    },
+  }))
+  await mod.loadPlans()
+  await mod.loadPlans({ refresh: true })
+  assert.deepEqual(calls.at(-1), { url: "/api/plans?view=cards&limit=24", etag: 'W/"e1"' })
+  assert.equal(mod.renders(), 1)
+  // Another view never reuses the ETag.
+  mod.state.showAll = true
+  await mod.loadPlans()
+  assert.deepEqual(calls.at(-1), { url: "/api/plans?view=cards", etag: undefined })
+  // A hidden page that already has this view does not poll.
+  mod.document.hidden = true
+  await mod.loadPlans()
+  assert.equal(calls.length, 3)
+  mod.document.hidden = false
+  // Without an ETag, a refresh sends the fingerprint.
+  mod.state.etag = tag = null
+  await mod.loadPlans({ refresh: true })
+  assert.deepEqual(calls.at(-1), { url: "/api/plans?view=cards&known=f1", etag: undefined })
+  assert.equal(mod.renders(), 2)
+})
+
 test("hosted plan page loader omits raw markdown and returns format + html", async () => {
   const source = await readFile(resolve(root, "src/routes/plans/[id]/+page.server.ts"), "utf8")
   assert.match(source, /return\s*\{\s*plan:\s*publicPlan\(plan\),\s*format:\s*sourceFormat\(markdown\),\s*html:\s*renderPlanHtml\(markdown\)\s*\}/)
@@ -182,7 +247,7 @@ test("plan.js reconcileRevision keeps ETag synced with loaded plan and loadPlan 
     const document = { hidden: false }
     function render() { renders += 1 }
     function remoteChanged() { remoteChanges += 1 }
-    ${source.slice(source.indexOf("async function requestConditional"), source.indexOf("async function request("))}
+    ${source.slice(source.indexOf("async function requestConditional"), source.indexOf("function toast("))}
     ${source.slice(source.indexOf("async function loadPlan()"), source.indexOf("function connectEvents()"))}
     ;({ state, loadPlan, reconcileRevision, getCounts: () => ({ renders, remoteChanges, reloaded }) })
   `

@@ -9,8 +9,10 @@ dist/
 static/app.js
 static/plan.js
 static/webmcp.js
+static/editor.css
 static/dashboard-icon.png
 src/app.css
+src/plan.css
 src/lib/hosted/generated-dashboard.ts
 .vercel
 .temp.values.txt
